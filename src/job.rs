@@ -149,12 +149,15 @@ impl Job {
             o.extend_from_slice(wc);
             outs.push(o);
         }
-        let mut c = vec![0xff; 4];
+        // BIP 54 (Consensus Cleanup): the coinbase is timelocked to this block's height, nLockTime = height - 1 with a
+        // non-final nSequence, so no two coinbases can ever be the same transaction. Valid under today's rules too
+        // (a lock time below the block's height is always met); Bitcoin Core 30+ builds its own coinbases this way.
+        let mut c = 0xffff_fffeu32.to_le_bytes().to_vec();
         c.extend(varint(outs.len() as u64));
         for o in outs {
             c.extend(o);
         }
-        c.extend_from_slice(&[0u8; 4]);
+        c.extend_from_slice(&(self.height.saturating_sub(1) as u32).to_le_bytes());
         self.coinb2_cache.lock().unwrap().insert(spk.to_vec(), c.clone());
         c
     }
@@ -218,5 +221,31 @@ impl Job {
             out.extend_from_slice(t.as_slice());
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coinbase_is_timelocked_to_its_height_bip54() {
+        let tpl = json!({
+            "height": 978112, "previousblockhash": "11".repeat(32), "version": 0x2000_0000i64, "bits": "1701f0a3",
+            "curtime": 1795970000u64, "mintime": 1795960000u64, "coinbasevalue": 312_500_000u64,
+            "default_witness_commitment": format!("6a24aa21a9ed{}", "22".repeat(32)), "transactions": [],
+        });
+        let j = Job::new("1", &tpl, b"Solo45", &mut TxCache::new()).unwrap();
+        let spk = hex::decode("0014751e76e8199196d454941c45d1b3a323f1433bd6").unwrap();
+        let c2 = j.coinb2(&spk);
+        assert_eq!(&c2[..4], &[0xfe, 0xff, 0xff, 0xff], "nSequence must be non-final");
+        assert_eq!(&c2[c2.len() - 4..], &978_111u32.to_le_bytes(), "nLockTime must be height - 1");
+        // the whole coinbase still ends with that lock time, right after the outputs
+        let mut cb = j.coinb1.clone();
+        cb.extend_from_slice(&[0u8; EN1_SIZE + EN2_SIZE]);
+        cb.extend(&c2);
+        assert_eq!(&cb[cb.len() - 4..], &978_111u32.to_le_bytes());
+        // the prevout index of the coinbase input stays 0xffffffff (that one is required)
+        assert_eq!(&j.coinb1[37..41], &[0xff; 4]);
     }
 }

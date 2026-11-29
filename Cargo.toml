@@ -1,6 +1,6 @@
 [package]
 name = "solo45-core"
-version = "0.0.36"
+version = "0.0.37"
 edition = "2021"
 rust-version = "1.88"  # the IPC crates need 1.88 or newer (the Docker build uses 1.100)
 description = "Solo45 Core: a fast solo Bitcoin mining pool in Rust (Stratum V1)"
