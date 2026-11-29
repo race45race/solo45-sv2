@@ -93,8 +93,14 @@ def fill_mempool(n=300):
     return addr
 
 
+RUNS = []  # each Core run's log, kept as pool-run<N>.log
+
+
 def start_core(sock, payout, extra=None):
     os.makedirs(DATA, exist_ok=True)
+    if RUNS and os.path.exists(os.path.join(DATA, "pool.log")):
+        os.replace(os.path.join(DATA, "pool.log"), RUNS[-1])
+    RUNS.append(os.path.join(DATA, "pool-run%d.log" % (len(RUNS) + 1)))
     for f in ("state.json", "state.json.bak", "pool.log", "blocks_found.jsonl", "history.json"):
         p = os.path.join(DATA, f)
         if os.path.exists(p):
@@ -167,7 +173,12 @@ def main():
         check("the first block carries the waiting transactions", len(blk["tx"]) > 100, "%d txs" % len(blk["tx"]))
         check("and pays the payout address", any(o["scriptPubKey"]["hex"] == spk for o in blk["tx"][0]["vout"]))
         ipc = (api().get("pool") or {}).get("ipc") or {}
-        check("the jobs after each block came from IPC too", (ipc.get("used") or 0) >= used0 + 3, ipc)
+        # the new-block job after a block comes from an IPC template, or from the long-poll's reply when that is
+        # first (a template the node built for getblocktemplate, not counted as IPC)
+        lp = sum(1 for k in range(h0 + 1, h0 + 4) if "new network block %d (" % k in log()
+                 and any("new network block %d (" % k in l and "spotted by the long-poll" in l for l in log().splitlines()))
+        check("the jobs after each block came from IPC too (or the long-poll's reply)",
+              (ipc.get("used") or 0) + lp >= used0 + 3, "%s, %d by the long-poll" % (ipc, lp))
         # 1b. our own blocks: the node's block signal and the update after submitblock both want to send the next
         #     block's work; it must go out once (a 2nd clean job would restart every miner for nothing)
         tm.HOST, tm.PORT = "127.0.0.1", V1
@@ -226,6 +237,10 @@ def main():
         used2, h5 = up.get("used") or 0, int(cli("getblockcount"))
         mine(1)
         time.sleep(3)
+        # the job after that block may come from the long-poll's reply (a getblocktemplate the node already built,
+        # not counted as IPC); saving the policy again makes Core build a job right away from a fresh template
+        post("/api/policy", {"mode": "watch"})
+        time.sleep(1)
         ipc = ipc_state()
         check("and mines on IPC templates again (block accepted)",
               (ipc.get("used") or 0) > used2 and int(cli("getblockcount")) == h5 + 1, ipc)
@@ -277,6 +292,17 @@ def main():
         core.terminate()
         core.wait(15)
         cli("stop")
+        for _ in range(120):  # until the node has really exited: a test run right after would find it shutting down
+            if subprocess.run(["pgrep", "-f", "datadir=" + NODE], capture_output=True).returncode != 0:
+                break
+            time.sleep(0.5)
+    if not all(results):  # the first run (IPC on, the node restart) is where most checks are: its log
+        p = RUNS[0] if os.path.exists(RUNS[0]) else os.path.join(DATA, "pool.log")
+        lines = open(p, errors="replace").read().splitlines()
+        i = max([k for k, l in enumerate(lines) if "IPC" in l and ("ended" in l or "down" in l or "lost" in l)] or [0])
+        print("\n--- Core's log around the node restart (%s)" % os.path.basename(p))
+        for l in lines[max(0, i - 12):i + 40]:
+            print("  ", l[:220])
     print("\n%d/%d checks passed" % (sum(results), len(results)), flush=True)
     sys.exit(0 if all(results) else 1)
 

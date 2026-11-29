@@ -793,6 +793,12 @@ impl Pool {
                 }
                 let prev = prev_of(&tpl);
                 new_block = prev != tip;
+                if !new_block && !u.fill && u.new_tip.as_deref().map_or(false, |n| n != prev) {
+                    // the block this was for is not the node's best: a late signal for an earlier block (another
+                    // signal already moved the miners past it), or our own block the node didn't take. The node's
+                    // best is still the tip being mined, so there is nothing new to restart the miners for.
+                    return Ok(());
+                }
                 if new_block && self.empty_first_on() {
                     // this path saw the new block before the node's block signal did: empty job first all the same
                     let src = u.source.clone().unwrap_or_else(|| "template refresh".to_string());
