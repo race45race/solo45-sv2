@@ -89,7 +89,7 @@ def main():
         check(f"block {n}: coinbase pays the payout address", pays)
         blocks.append(bhash)
         last = (job, en2, ntime, nonce)
-    nj = next_job(c, int(cli("getblockcount")) - 1, 10)
+    nj = next_job(c, int(cli("getblockcount")), 10)  # work above the tip, not the job already in hand
     check("after a block the miner gets clean work for the next height", nj is not None and nj[8] is True)
     job, en2, ntime, nonce = last
     r = tm.submit(c, job, en2, ntime, nonce)
@@ -107,7 +107,7 @@ def main():
 
     # ---- Part B: the node is down when the block is found
     height_before = int(cli("getblockcount"))
-    job = next_job(c, height_before - 1)
+    job = next_job(c, height_before)  # the next height's work (the old tip's job would only make a losing sibling)
     en2, ntime, nonce, bhash = find_block(c, job, en1, 99)
     cli("stop")
     t0 = time.time()
