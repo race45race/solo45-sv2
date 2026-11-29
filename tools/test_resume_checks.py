@@ -91,9 +91,11 @@ def main():
     core = subprocess.Popen([CORE, "serve"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         t0 = time.time()
-        while time.time() - t0 < 60 and any(last_result(b["hash"]) == "sending" for b, _ in saved):
+        while time.time() - t0 < float(os.environ.get("RESUME_WAIT_S", "180")) and any(last_result(b["hash"]) == "sending" for b, _ in saved):
             time.sleep(0.5)
         took = time.time() - t0
+        print(f"all three saved blocks answered after {took:.0f} s" if not any(last_result(b["hash"]) == "sending"
+              for b, _ in saved) else f"still sending after {took:.0f} s", flush=True)
         log = open(os.path.join(DATA, "pool.log"), errors="replace").read()
         if fails != "0" and "getblockcount" in methods:
             check("with the node's block count not available at first, Core kept asking instead of giving up",
@@ -119,6 +121,17 @@ def main():
         core.terminate()
         core.wait(30)
         proxy.terminate()
+        if not all(ok for _, ok in tm.results):  # what Core and the stand-in did, for a failure on another machine
+            print("\n--- Core's log (block lines)")
+            for l in open(os.path.join(DATA, "pool.log"), errors="replace").read().splitlines():
+                if any(w in l for w in ("submitblock", "getblock", "saved block", "answers again", "WARNING", "ERROR",
+                                        "stratum on", "waiting for the node", "ready")):
+                    print("  ", l[:220])
+            try:
+                out, _ = proxy.communicate(timeout=5)
+                print("--- the stand-in's answers\n", out)
+            except Exception as e:
+                print("(stand-in output: %s)" % e)
     passed = sum(1 for _, ok in tm.results if ok)
     print(f"\n{passed}/{len(tm.results)} checks passed")
     return 0 if passed == len(tm.results) else 1

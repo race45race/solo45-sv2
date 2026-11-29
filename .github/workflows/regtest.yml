@@ -52,6 +52,7 @@ jobs:
         if: always()
         run: |
           for f in ~/solo45-test/core-regtest/pool.log ~/solo45-test/core-reject/pool.log ~/solo45-test/core-stallguard/pool.log \
-                   ~/solo45-test/core-hardening/pool.log ~/solo45-test/core-ipc/pool.log; do
+                   ~/solo45-test/core-hardening/pool.log ~/solo45-test/core-ipc/pool.log \
+                   ~/solo45-test/core-resume-checks/pool.log; do
             echo "== $f"; tail -n 40 "$f" 2>/dev/null || true
           done
