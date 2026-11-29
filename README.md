@@ -114,7 +114,8 @@ reverse proxy that checks a login, or an SSH tunnel.
 | `SOLO45_API_TOKEN` | | shared secret for the API |
 | `SOLO45_DATA_DIR` | . | state.json, blocks_found.jsonl |
 | `SOLO45_LOG_FILE` | stdout | log file, rotated at 20 MB |
-| `BITCOIN_RPC_URL` | http://127.0.0.1:8332/ | |
+| `BITCOIN_RPC_URL` | http://127.0.0.1:8332/ | IPv6 in brackets, e.g. `http://[::1]:8332/` |
+| `SOLO45_COINBASE_TAG` | Solo45 | text in each block's coinbase (cut to 65 bytes, the most that fits with Stratum V2's extranonce) |
 | `BITCOIN_RPC_USER` / `_PASS` / `_COOKIE` | | node login (user/pass, or the cookie file) |
 | `BITCOIN_ZMQ_HASHBLOCK` | | e.g. tcp://127.0.0.1:28332; without it Core polls every 100 ms |
 | `SOLO45_DEFAULT_ADDRESS` | | payout address (or set it on the status page) |
@@ -135,7 +136,10 @@ API, so tools written for Solo45 work with Core.
 
 **The status page** (`SOLO45_WEB_PORT`) serves the page and the same routes, but only to the machine itself and the
 container's default gateway (umbrelOS's login-checking app gateway). Changes there also need a same-origin browser
-request (`Sec-Fetch-Site: same-origin`, or an `Origin` matching `Host`). Addresses in `SOLO45_WEB_READERS` (the Solo45
+request (`Sec-Fetch-Site: same-origin`, or an `Origin` matching `Host`), and, when `SOLO45_API_TOKEN` is set (as on
+Umbrel), the token as `X-Solo45-Token` from anything but the machine itself: anything on the host also arrives from the
+gateway, and outside a browser those headers are easy to fake. On Umbrel, change settings in the Solo45 SV2 dashboard
+(it uses the API with the token). Addresses in `SOLO45_WEB_READERS` (the Solo45
 dashboard) may only read `/api/state`, `/api/shares` and `/api/history`, and POST `/api/worker`.
 
 | Route | | |
@@ -163,7 +167,7 @@ curl -s -X POST localhost:3386/api/worker -H 'Content-Type: application/json' -d
 cargo test --release && cargo build --release
 ```
 
-Building needs the Cap'n Proto compiler and its standard schemas for the IPC client, e.g. on Debian/Ubuntu
+Building needs Rust 1.88 or newer (the Stratum V2 and IPC crates; the Docker image builds with 1.100) and the Cap'n Proto compiler and its standard schemas for the IPC client, e.g. on Debian/Ubuntu
 `apt-get install capnproto libcapnp-dev`.
 
 MIT license.

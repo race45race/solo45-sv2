@@ -15,7 +15,7 @@
 use crate::job::Job;
 use crate::log;
 use crate::pool::{Ctl, NewJob, Payout, Pool, WorkerHandle, WorkerInfo, MAX_DIFF};
-use crate::util::{fmt_diff, now_f, push, script_num, sig3, target_diff};
+use crate::util::{bip34_push, fmt_diff, now_f, sig3, target_diff};
 use anyhow::{anyhow, Context, Result};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -983,7 +983,7 @@ fn new_template(job: &Job, template_id: u64, future: bool) -> Result<NewTemplate
         future_template: future,
         version: job.version,
         coinbase_tx_version: 2,
-        coinbase_prefix: push(&script_num(job.height)).try_into().map_err(|e| anyhow!("coinbase prefix: {:?}", e))?,
+        coinbase_prefix: bip34_push(job.height).try_into().map_err(|e| anyhow!("coinbase prefix: {:?}", e))?,
         coinbase_tx_input_sequence: 0xffff_ffff,
         coinbase_tx_value_remaining: job.value,
         coinbase_tx_outputs_count: count,
@@ -1076,6 +1076,18 @@ mod tests {
         let mut vd = Vd::new(0.0);
         assert_eq!(calm_vardiff(&mut vd, 2.0, s, 600.0, 1.0), Some(1.0));
     }
+    #[test]
+    fn the_longest_tag_fits_the_channel_librarys_budget() {
+        use stratum_apps::stratum_core::channels_sv2::server::jobs::factory::JobFactory;
+        let full_extranonce = 1 + 2 + super::CLIENT_EXTRANONCE as usize; // what every channel gets on this pool
+        let longest = crate::util::cap_tag(&"x".repeat(200));
+        assert!(JobFactory::new(true, Some(longest), None).fits_script_sig_budget(full_extranonce));
+        // one byte more would make every Stratum V2 channel refuse to open, so the cap is exactly the limit
+        let over = "x".repeat(crate::util::MAX_TAG + 1);
+        assert!(!JobFactory::new(true, Some(over), None).fits_script_sig_budget(full_extranonce));
+        assert!(JobFactory::new(true, Some("Solo45".into()), None).fits_script_sig_budget(full_extranonce));
+    }
+
     #[test]
     fn base58check_matches_the_reference_key_format() {
         // vectors checked with an independent (Python) Base58Check; the reference key_utils reads ours back

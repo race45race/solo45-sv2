@@ -1,7 +1,7 @@
 //! One mining job built from a getblocktemplate reply: coinbase halves, merkle branch and header assembly.
 //! A line-for-line port of the Job class in Solo45's pool.py, so the two pools hand miners identical work.
 
-use crate::util::{bits_to_target, merkle_branch, push, script_num, sha256d, stratum_prevhash, varint};
+use crate::util::{bip34_push, bits_to_target, merkle_branch, push, sha256d, stratum_prevhash, varint};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -97,7 +97,7 @@ impl Job {
             *cache = next; // an empty (coinbase-only) template leaves the cache for the full one that follows
         }
         let branch = merkle_branch(&txids);
-        let mut script = push(&script_num(height));
+        let mut script = bip34_push(height);
         script.extend(push(tag));
         let mut coinb1 = Vec::new();
         coinb1.extend_from_slice(&2u32.to_le_bytes());

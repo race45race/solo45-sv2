@@ -8,7 +8,8 @@
 //! settings routes. It answers only the machine itself and the container's default gateway, which is where
 //! umbrelOS's login-checking app gateway (and the Umbrel host) connect from; other apps get 403. Changes also need
 //! a same-origin request (Sec-Fetch-Site, or an Origin matching Host), so another website open in the owner's
-//! browser can't change the payout address.
+//! browser can't change the payout address, and, when the app has a token (SOLO45_API_TOKEN, as on Umbrel), that
+//! token: anything on the host also comes from the gateway, and outside a browser those headers are easy to fake.
 
 use crate::log;
 use crate::pool::Pool;
@@ -90,6 +91,13 @@ fn default_gateway() -> Option<Ipv4Addr> {
             None
         }
     })
+}
+
+/// A change (POST) on the status page: always from the machine itself; from the gateway only with the app's token
+/// when one is set (the Umbrel app sets one and makes its changes through the dashboard and the API). Without a token
+/// (plain Docker, page behind the owner's own login or tunnel) the gateway may still change settings, as before.
+fn web_change_ok(peer: IpAddr, secret: &str, token: &str) -> bool {
+    is_local(peer) || secret.is_empty() || ct_eq(token.as_bytes(), secret.as_bytes())
 }
 
 /// Addresses allowed to read the status, share feed and history on the status page's port, and to pass on per-miner
@@ -198,6 +206,11 @@ async fn handle(pool: Arc<Pool>, stream: TcpStream, peer: SocketAddr, kind: Kind
                 (200, Body::Html(PAGE))
             } else if method == "POST" && !q.same_origin() {
                 (403, Body::Json(json!({"error": "changes are only accepted from the Solo45 SV2 page itself"})))
+            } else if method == "POST" && !web_change_ok(peer.ip(), &pool.cfg.api_token, &q.token) {
+                // anything on the Umbrel host (or an app on the host's network) also comes from the gateway, and
+                // headers are easy to fake outside a browser: with an app token set, changes need it here too
+                log!("WARNING", "status page: refused a change from {} without the app's token", peer.ip());
+                (403, Body::Json(json!({"error": "changes need the app's token here; on Umbrel, use the Solo45 SV2 dashboard"})))
             } else {
                 if matches!((method.as_str(), p), ("GET", "/api/state" | "/api/export" | "/api/shares" | "/api/history")
                     | ("POST", "/api/worker" | "/api/settings" | "/api/payout" | "/api/policy" | "/api/restore")) {
@@ -289,5 +302,17 @@ mod tests {
         assert!(!q.same_origin());
         q.origin.clear();
         assert!(!q.same_origin()); // no Origin, no Sec-Fetch-Site: refused
+    }
+
+    #[test]
+    fn status_page_changes_need_the_token_from_the_gateway() {
+        use super::web_change_ok;
+        let gw: std::net::IpAddr = "10.21.0.1".parse().unwrap();
+        let lo: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        assert!(!web_change_ok(gw, "s3cret", "")); // Umbrel: a forged same-origin POST from the host is refused
+        assert!(!web_change_ok(gw, "s3cret", "wrong"));
+        assert!(web_change_ok(gw, "s3cret", "s3cret"));
+        assert!(web_change_ok(lo, "s3cret", "")); // the machine itself
+        assert!(web_change_ok(gw, "", "")); // no token set (plain Docker): as before
     }
 }

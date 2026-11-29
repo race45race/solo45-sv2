@@ -10,6 +10,8 @@ const MORE: u8 = 0x01;
 const LONG: u8 = 0x02;
 const COMMAND: u8 = 0x04;
 const MAX_FRAME: u64 = 1 << 20; // hashblock frames are 32 bytes; anything this big is not Bitcoin Core
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(60); // first probe after a quiet minute
+const KEEPALIVE_EVERY: Duration = Duration::from_secs(10); // then every 10 s (Linux gives up after 9 unanswered)
 
 pub struct ZmqSub {
     s: BufReader<TcpStream>,
@@ -20,6 +22,11 @@ impl ZmqSub {
     pub async fn connect(addr: &str, topic: &[u8]) -> Result<ZmqSub> {
         let s = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(addr)).await??;
         s.set_nodelay(true)?;
+        // Bitcoin Core's publisher sends nothing between blocks (ZMTP 3.0 has no heartbeat), so a connection that
+        // died without closing (the node's container gone) would wait forever: TCP keepalive finds it within
+        // about 2.5 minutes, recv() fails and the pool reconnects (meanwhile the 2 s poll still sees new blocks).
+        let ka = socket2::TcpKeepalive::new().with_time(KEEPALIVE_IDLE).with_interval(KEEPALIVE_EVERY);
+        socket2::SockRef::from(&s).set_tcp_keepalive(&ka)?;
         let mut z = ZmqSub { s: BufReader::new(s) };
         tokio::time::timeout(Duration::from_secs(10), z.handshake(topic)).await??;
         Ok(z)

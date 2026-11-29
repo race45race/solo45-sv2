@@ -19,6 +19,27 @@ const MAX_IDLE: usize = 4;
 const IDLE_MAX_AGE: Duration = Duration::from_secs(15);
 const MAX_REPLY: usize = 64 << 20;
 
+/// The getblocktemplate rules the pool supports. A signet node refuses to make a template without "signet"; other
+/// chains ignore it (Bitcoin Core only requires "segwit" there).
+pub const GBT_RULES: [&str; 2] = ["segwit", "signet"];
+
+/// "host:port", "host" (port 8332) or an IPv6 literal "[::1]:8332" / "[::1]" (brackets removed for connecting).
+fn split_host_port(hostport: &str) -> Result<(String, u16)> {
+    if let Some(rest) = hostport.strip_prefix('[') {
+        let (h, after) = rest.split_once(']').ok_or_else(|| anyhow!("bad IPv6 address in the RPC url: {}", hostport))?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => p.parse()?,
+            None if after.is_empty() => 8332,
+            None => bail!("bad RPC url host: {}", hostport),
+        };
+        return Ok((h.to_string(), port));
+    }
+    Ok(match hostport.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse()?),
+        None => (hostport.to_string(), 8332),
+    })
+}
+
 pub struct Rpc {
     host: String,
     port: u16,
@@ -37,10 +58,7 @@ impl Rpc {
             Some(i) => (&rest[..i], &rest[i..]),
             None => (rest, "/"),
         };
-        let (host, port) = match hostport.rsplit_once(':') {
-            Some((h, p)) => (h.to_string(), p.parse()?),
-            None => (hostport.to_string(), 8332),
-        };
+        let (host, port) = split_host_port(hostport)?;
         Ok(Rpc {
             host,
             port,
@@ -135,7 +153,7 @@ impl Rpc {
                      -> Result<(u16, Vec<u8>, Option<TcpStream>)> {
         let req = format!(
             "POST {} HTTP/1.1\r\nHost: {}\r\nAuthorization: {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n{}",
-            self.path, self.host, auth, body.len(), if keep { "keep-alive" } else { "close" }, body
+            self.path, if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() }, auth, body.len(), if keep { "keep-alive" } else { "close" }, body
         );
         s.write_all(req.as_bytes()).await?;
         let mut r = BufReader::new(&mut s);
@@ -208,5 +226,22 @@ pub fn shellexpand(p: &str) -> String {
     match p.strip_prefix("~/") {
         Some(rest) => format!("{}/{}", std::env::var("HOME").unwrap_or_default(), rest),
         None => p.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rpc_url_hosts() {
+        assert_eq!(split_host_port("10.21.21.8:8332").unwrap(), ("10.21.21.8".to_string(), 8332));
+        assert_eq!(split_host_port("node").unwrap(), ("node".to_string(), 8332));
+        assert_eq!(split_host_port("[::1]:18443").unwrap(), ("::1".to_string(), 18443));
+        assert_eq!(split_host_port("[fd00::5]").unwrap(), ("fd00::5".to_string(), 8332));
+        assert!(split_host_port("[::1").is_err());
+        assert!(split_host_port("[::1]x").is_err());
+        let r = Rpc::new("http://[::1]:18443/wallet/x", None, "u", "p").unwrap();
+        assert_eq!((r.host.as_str(), r.port, r.path.as_str()), ("::1", 18443, "/wallet/x"));
     }
 }

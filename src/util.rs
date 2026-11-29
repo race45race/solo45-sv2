@@ -80,6 +80,31 @@ pub fn script_num(mut n: u64) -> Vec<u8> {
     out
 }
 
+/// The BIP34 block height at the start of the coinbase script, exactly as Bitcoin Core writes it (`CScript() <<
+/// nHeight`): OP_0 for 0, OP_1..OP_16 for 1-16 (a plain push there is "bad-cb-height"), else a push of the CScriptNum.
+pub fn bip34_push(height: u64) -> Vec<u8> {
+    match height {
+        0 => vec![0x00],
+        1..=16 => vec![0x50 + height as u8],
+        _ => push(&script_num(height)),
+    }
+}
+
+/// The longest coinbase tag that works on both ports. The coinbase script may be at most 100 bytes. Stratum V2's
+/// channel library writes the tag as "Sv2/<tag>//" (7 bytes more with its push) and plans for an 8-byte height push
+/// plus our 19-byte extranonce and its push byte: 8 + 7 + 65 + 1 + 19 = 100. (V1 alone would allow one 75-byte push;
+/// a tag of 66-75 bytes would make every Stratum V2 channel refuse to open, 76+ made every V1 job fail.)
+pub const MAX_TAG: usize = 65;
+
+/// The coinbase tag cut to MAX_TAG bytes at a character boundary (a longer tag would make every job fail).
+pub fn cap_tag(tag: &str) -> String {
+    let mut end = tag.len().min(MAX_TAG);
+    while !tag.is_char_boundary(end) {
+        end -= 1;
+    }
+    tag[..end].to_string()
+}
+
 /// A direct push of up to 75 bytes.
 pub fn push(data: &[u8]) -> Vec<u8> {
     assert!(data.len() < 76, "push of {} bytes", data.len());
@@ -358,6 +383,32 @@ mod tests {
     fn script_num_edges() {
         let got: Vec<String> = [1u64, 127, 128, 255, 256, 32768].iter().map(|&x| hex::encode(script_num(x))).collect();
         assert_eq!(got, ["01", "7f", "8000", "ff00", "0001", "008000"]);
+    }
+
+    #[test]
+    fn bip34_heights_like_bitcoin_core() {
+        // CScript() << n: OP_0, OP_1..OP_16, then a push of the number
+        assert_eq!(bip34_push(0), vec![0x00]);
+        assert_eq!(bip34_push(1), vec![0x51]);
+        assert_eq!(bip34_push(5), vec![0x55]);
+        assert_eq!(bip34_push(16), vec![0x60]);
+        assert_eq!(bip34_push(17), vec![0x01, 0x11]);
+        assert_eq!(bip34_push(128), vec![0x02, 0x80, 0x00]);
+        assert_eq!(hex::encode(bip34_push(977_153)), "0301e90e");
+    }
+
+    #[test]
+    fn tags_are_capped_to_one_push() {
+        assert_eq!(cap_tag("Solo45"), "Solo45");
+        assert_eq!(cap_tag(&"x".repeat(65)).len(), 65);
+        assert_eq!(cap_tag(&"x".repeat(200)).len(), 65);
+        // never cut inside a character: 64 ASCII bytes + a 2-byte "é" would end at byte 66, so the "é" goes
+        let t = format!("{}é", "x".repeat(64));
+        assert_eq!(cap_tag(&t), "x".repeat(64));
+        // V1: height push (4 bytes until block 8,388,607) + the tag's push + the 4 + 8-byte extranonce and its push
+        let v1 = bip34_push(8_388_607).len() + push(cap_tag(&"x".repeat(200)).as_bytes()).len() + 1 + 12;
+        assert!(v1 <= 100, "{}", v1);
+        // (Stratum V2's budget is checked against the channel library itself in sv2::tests)
     }
 
     #[test]

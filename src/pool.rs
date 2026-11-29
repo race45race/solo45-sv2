@@ -101,7 +101,7 @@ impl Config {
             zmq_hashblock: env("BITCOIN_ZMQ_HASHBLOCK", String::new()),
             default_address: env("SOLO45_DEFAULT_ADDRESS", String::new()),
             force_default_address: env("SOLO45_FORCE_DEFAULT_ADDRESS", false),
-            coinbase_tag: env("SOLO45_COINBASE_TAG", "Solo45".to_string()),
+            coinbase_tag: crate::util::cap_tag(&env("SOLO45_COINBASE_TAG", "Solo45".to_string())), // at most 65 bytes (fits V1 and SV2)
             max_conns_per_ip: env("SOLO45_MAX_CONNS_PER_IP", 64),
             start_diff: env("SOLO45_START_DIFF", 10000.0),
             min_diff: env("SOLO45_MIN_DIFF", 256.0),
@@ -800,7 +800,7 @@ impl Pool {
                 }
                 let mut tpl = tpl.unwrap();
                 if tpl.get("_ipc").is_some() && self.policy.lock().unwrap().cfg["mode"] == "filter" {
-                    tpl = self.rpc.call("getblocktemplate", json!([{"rules": ["segwit"]}])).await?;
+                    tpl = self.rpc.call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}])).await?;
                 }
                 let prev = prev_of(&tpl);
                 new_block = prev != tip;
@@ -867,7 +867,7 @@ impl Pool {
                     // an IPC template has no per-transaction fees: count from the node's getblocktemplate instead
                     let (me, prev, m2, cfg2) = (self.clone(), j.prev_hex.clone(), mode.clone(), pcfg.clone());
                     tokio::spawn(async move {
-                        if let Ok(t) = me.rpc.call("getblocktemplate", json!([{"rules": ["segwit"]}])).await {
+                        if let Ok(t) = me.rpc.call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}])).await {
                             if prev_of(&t) == prev {
                                 me.record_policy(policy::evaluate(&t, &cfg2, true), &m2, false);
                             }
@@ -1487,8 +1487,8 @@ impl Pool {
         let mut lpid: Option<String> = None;
         loop {
             let req = match &lpid {
-                Some(id) => json!([{"rules": ["segwit"], "longpollid": id}]),
-                None => json!([{"rules": ["segwit"]}]),
+                Some(id) => json!([{"rules": crate::rpc::GBT_RULES, "longpollid": id}]),
+                None => json!([{"rules": crate::rpc::GBT_RULES}]),
             };
             let t0 = Instant::now();
             self.longpoll_waiting.store(lpid.is_some(), Ordering::Relaxed);
@@ -1588,7 +1588,7 @@ impl Pool {
             *self.tpl_fallback.lock().unwrap() = Some((why, Instant::now()));
         }
         self.tpl_rpc.fetch_add(1, Ordering::Relaxed);
-        self.rpc.call("getblocktemplate", json!([{"rules": ["segwit"]}])).await
+        self.rpc.call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}])).await
     }
 
     async fn refresh_templates(self: Arc<Self>) {

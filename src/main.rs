@@ -126,7 +126,7 @@ async fn node() -> Result<()> {
     let t0 = std::time::Instant::now();
     let info = rpc.call("getblockchaininfo", json!([])).await?;
     let t1 = t0.elapsed();
-    let tpl = rpc.call("getblocktemplate", json!([{"rules": ["segwit"]}])).await?;
+    let tpl = rpc.call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}])).await?;
     let t2 = t0.elapsed();
     let j = job::Job::new("1", &tpl, b"Solo45", &mut job::TxCache::new())?;
     let spk = hex::decode("0014751e76e8199196d454941c45d1b3a323f1433bd6")?; // BIP 173's example address (timing only)
