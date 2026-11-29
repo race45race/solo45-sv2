@@ -6,7 +6,8 @@
 Its own node (datadir ~/solo45-test/core-ipc-node, RPC 18653, ZMQ 28654) and Core (V1 3360, API 3400,
 data ~/solo45-test/core-ipc). With ~300 transactions waiting, a Stratum V1 test miner finds blocks (on regtest a
 share is easily one) and the test checks that Core connected over IPC, built its jobs from IPC templates, that the node accepted
-every block, that the blocks carry the waiting transactions and pay the payout address; that with the template
+every block, that the blocks carry the waiting transactions and pay the payout address; that after each of its own
+blocks the next block's work goes out once (one clean job, not a 2nd restart); that with the template
 policy filtering Core uses getblocktemplate instead (blocks still accepted, the API says why) and goes back to IPC
 when it stops; that no template was skipped; that with empty-block-first a new block's empty job takes its header
 from IPC (no getblockheader call) and a block found on that empty job is accepted (coinbase only, pays the payout); that when the node restarts right after a new block (a template
@@ -22,7 +23,7 @@ HOME = os.path.expanduser("~")
 BIN = os.path.join(HOME, "solo45-test/bitcoin-32.1")
 NODE = os.path.join(HOME, "solo45-test/core-ipc-node")
 DATA = os.path.join(HOME, "solo45-test/core-ipc")
-CORE = os.path.join(HOME, "solo45-core/target/release/solo45-core")
+CORE = os.environ.get("CORE_BIN") or os.path.join(HOME, "solo45-core/target/release/solo45-core")
 V1, API, RPC, ZMQ = 3360, 3400, 18653, 28654
 SOCK = os.path.join(NODE, "regtest/node.sock")
 results = []
@@ -167,6 +168,24 @@ def main():
         check("and pays the payout address", any(o["scriptPubKey"]["hex"] == spk for o in blk["tx"][0]["vout"]))
         ipc = (api().get("pool") or {}).get("ipc") or {}
         check("the jobs after each block came from IPC too", (ipc.get("used") or 0) >= used0 + 3, ipc)
+        # 1b. our own blocks: the node's block signal and the update after submitblock both want to send the next
+        #     block's work; it must go out once (a 2nd clean job would restart every miner for nothing)
+        tm.HOST, tm.PORT = "127.0.0.1", V1
+        lis = tm.Client()
+        lis.call("mining.subscribe", ["ipc-listener/1.0"])
+        lis.call("mining.authorize", [payout + ".listen", "x"])
+        lis.wait_note("mining.notify", 5)
+        n0, hb = len(lis.notes), int(cli("getblockcount"))
+        took = tm.mine_blocks(V1, "ipctest", 6, lambda: int(cli("getblockcount")))
+        time.sleep(2)
+        while lis.wait_note("mining.notify", 2):
+            pass
+        lis.s.close()
+        per = [sum(1 for m, p in lis.notes[n0:] if m == "mining.notify" and p[8] and tm.job_height(p) == hb + k + 1)
+               for k in range(1, took + 1)]
+        check("6 more blocks: each block's next work went out once (no 2nd restart after our own block)",
+              took == 6 and per == [1] * 6, "clean jobs per new height %s" % per)
+        ipc = ipc_state()
         # 2. a filtering policy needs each transaction's fee: getblocktemplate
         rpc0 = ipc.get("rpc_used") or 0
         post("/api/policy", {"mode": "filter", "rules": {"minfee": {"on": True, "sat_vb": 1}}})

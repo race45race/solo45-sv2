@@ -411,10 +411,12 @@ fn prev_of(t: &Value) -> String {
 }
 
 /// A coinbase-only template for the block on top of `hdr` (a getblockheader reply), built without asking the node
-/// for a template. None when the next block starts a new difficulty period (its bits can't be copied).
+/// for a template. None when the next block starts a new difficulty period (its bits can't be copied) or ends one:
+/// BIP-54 wants a period's last block no earlier than the period's first block, which a header alone can't tell
+/// (that block waits for the node's own template, whose mintime knows).
 pub fn empty_template(hdr: &Value, version: u32, now: f64, chain: &str) -> Option<Value> {
     let height = hdr["height"].as_u64()? + 1;
-    if height % 2016 == 0 {
+    if height % 2016 == 0 || height % 2016 == 2015 {
         return None;
     }
     let mintime = hdr["mediantime"].as_u64()? + 1;
@@ -887,7 +889,8 @@ impl Pool {
     }
 
     /// The empty job for the block after `prev`, sent to every miner (caller holds the template lock).
-    /// None when it can't be used: not mainnet, a reorg or skipped block, or a new difficulty period.
+    /// None when it can't be used: not mainnet, a reorg or skipped block, or (built from the block header, without
+    /// IPC's data) the first or last block of a difficulty period.
     async fn send_empty(&self, st: &mut TplState, prev: &str, source: &str) -> Result<Option<Arc<Job>>> {
         let Some(cur) = self.current() else { return Ok(None) };
         let chain = self.chain.read().unwrap().clone().unwrap_or_default();
@@ -1230,7 +1233,10 @@ impl Pool {
             if me.tip() == hash {
                 return; // the node's block signal already sent the work on top of our block: a 2nd clean job would only restart the miners
             }
-            if let Err(e) = me.update_template(Upd { clean: true, source: Some("our block".into()), ..Default::default() }).await {
+            // new_tip = our block: if the node's block signal takes the template lock first (it moves the tip inside
+            // the lock; the check above runs outside it), this request sees that there and sends nothing
+            let u = Upd { clean: true, new_tip: Some(hash.to_string()), source: Some("our block".into()), ..Default::default() };
+            if let Err(e) = me.update_template(u).await {
                 log!("WARNING", "template after our block: {}", e);
             }
         });
@@ -2380,6 +2386,14 @@ mod tests {
         // the first block of a difficulty period can't copy the bits
         let hdr2 = json!({"height": 2016 * 485 - 1, "hash": "00", "bits": "17023a04", "mediantime": 1});
         assert!(empty_template(&hdr2, 0x20000000, 0.0, "main").is_none());
+        // nor the last one (BIP-54: no earlier than the period's first block, which the header doesn't give)
+        let hdr3 = json!({"height": 2016 * 485 - 2, "hash": "00", "bits": "17023a04", "mediantime": 1});
+        assert!(empty_template(&hdr3, 0x20000000, 0.0, "main").is_none());
+        // the blocks just before and after them are fine
+        for h in [2016u64 * 485 - 3, 2016 * 485] {
+            let hdr4 = json!({"height": h, "hash": "00", "bits": "17023a04", "mediantime": 1});
+            assert!(empty_template(&hdr4, 0x20000000, 0.0, "main").is_some(), "block {}", h + 1);
+        }
     }
 
     #[test]

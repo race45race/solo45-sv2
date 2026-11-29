@@ -20,8 +20,13 @@ const IDLE_MAX_AGE: Duration = Duration::from_secs(15);
 const MAX_REPLY: usize = 64 << 20;
 
 /// The getblocktemplate rules the pool supports. A signet node refuses to make a template without "signet"; other
-/// chains ignore it (Bitcoin Core only requires "segwit" there).
-pub const GBT_RULES: [&str; 2] = ["segwit", "signet"];
+/// chains ignore it (Bitcoin Core only requires "segwit" there). "consensuscleanup" is BIP-54: a node where it is
+/// active refuses every template request without it ("requires explicit client support"), and while it is being
+/// voted on, the node sets its version bit only for clients that list it. The pool follows BIP-54's rules for the
+/// parts it builds itself: the coinbase (nLockTime = height - 1, nSequence 0xfffffffe: job.rs) and the time of an
+/// empty job (the node's own, or no empty job at the edges of a difficulty period: empty_template). Nodes without
+/// BIP-54 ignore the rule.
+pub const GBT_RULES: [&str; 3] = ["segwit", "signet", "consensuscleanup"];
 
 /// "host:port", "host" (port 8332) or an IPv6 literal "[::1]:8332" / "[::1]" (brackets removed for connecting).
 fn split_host_port(hostport: &str) -> Result<(String, u16)> {

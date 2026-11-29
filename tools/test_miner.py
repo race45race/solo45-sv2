@@ -134,8 +134,10 @@ def err_code(r):
 
 
 def job_height(job):
-    """The height in a job's coinbase (its BIP34 push, after the 42-byte coinbase start; heights above 16)."""
+    """The height in a job's coinbase: its BIP34 push after the 42-byte coinbase start (OP_1..OP_16 for 1-16)."""
     cb1 = bytes.fromhex(job[2])
+    if 0x51 <= cb1[42] <= 0x60:
+        return cb1[42] - 0x50
     return int.from_bytes(cb1[43:43 + cb1[42]], "little")
 
 

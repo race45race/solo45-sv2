@@ -48,6 +48,8 @@ jobs:
         run: python3 tools/test_stallguard.py
       - name: Templates over Bitcoin Core's IPC mining interface (bitcoin-node -ipcbind=unix)
         run: python3 tools/test_ipc.py
+      - name: BIP-54 (a node that requires the consensuscleanup rule; empty jobs at the end of a difficulty period)
+        run: python3 tools/test_bip54.py
       - name: Logs
         if: always()
         run: |
