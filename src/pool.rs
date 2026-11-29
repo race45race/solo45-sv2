@@ -1227,7 +1227,10 @@ impl Pool {
         }
         let me = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = me.update_template(Upd { clean: true, ..Default::default() }).await {
+            if me.tip() == hash {
+                return; // the node's block signal already sent the work on top of our block: a 2nd clean job would only restart the miners
+            }
+            if let Err(e) = me.update_template(Upd { clean: true, source: Some("our block".into()), ..Default::default() }).await {
                 log!("WARNING", "template after our block: {}", e);
             }
         });
@@ -1599,6 +1602,10 @@ impl Pool {
                     let best = best.as_str().unwrap_or("").to_string();
                     let deadline = Instant::now() + Duration::from_millis(500);
                     loop {
+                        // registered before the check, so a template that lands in between still wakes this up
+                        let ready = ipc.ready.notified();
+                        tokio::pin!(ready);
+                        ready.as_mut().enable();
                         let t = ipc.latest.lock().unwrap().clone();
                         if let Some(t) = t.filter(|t| t.prev_hex == best) {
                             let mut tpl = t.tpl.clone();
@@ -1608,10 +1615,11 @@ impl Pool {
                             self.tpl_ipc.fetch_add(1, Ordering::Relaxed);
                             return Ok(tpl);
                         }
-                        if Instant::now() >= deadline {
+                        let now = Instant::now();
+                        if now >= deadline {
                             break;
                         }
-                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        let _ = tokio::time::timeout(deadline - now, ready).await; // a new IPC template, or the deadline
                     }
                 }
             }

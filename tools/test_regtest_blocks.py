@@ -76,6 +76,7 @@ def main():
             check(f"block {n}: work for height {height_before + 1} arrived", False)
             break
         en2, ntime, nonce, bhash = find_block(c, job, en1, n)
+        n0 = len(c.notes)
         r = tm.submit(c, job, en2, ntime, nonce)
         t0 = time.time()
         while time.time() - t0 < 10 and int(cli("getblockcount")) == height_before:
@@ -89,6 +90,12 @@ def main():
         check(f"block {n}: coinbase pays the payout address", pays)
         blocks.append(bhash)
         last = (job, en2, ntime, nonce)
+        end = time.time() + 1.5  # every job that follows our block, for a moment
+        while time.time() < end:
+            c.wait_note("-", 0.2)
+        cleans = [p for m, p in c.notes[n0:] if m == "mining.notify" and p[8] and tm.job_height(p) == height_before + 2]
+        check(f"block {n}: one clean job for the next height, no second restart after our own block", len(cleans) == 1,
+              f"{len(cleans)} clean jobs")
     nj = next_job(c, int(cli("getblockcount")), 10)  # work above the tip, not the job already in hand
     check("after a block the miner gets clean work for the next height", nj is not None and nj[8] is True)
     job, en2, ntime, nonce = last

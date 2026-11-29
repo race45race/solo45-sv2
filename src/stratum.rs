@@ -409,7 +409,8 @@ impl Worker {
             tokio::spawn(pool.found_block(self.name.clone(), self.ip.clone(), address, job.clone(), header, coinbase, share_diff));
         }
         let required = self.job_sent.get(&job.id).map_or(self.diff, |s| s.diff).min(self.diff);
-        if share_diff < required * (1.0 - 1e-9) {
+        if !is_block && share_diff < required * (1.0 - 1e-9) {
+            // (a block is always credited: on a test chain the network target can be easier than the share target)
             return Err(self.reject("low-diff", 23, "Low difficulty share"));
         }
         job.seen.lock().unwrap().insert(key); // only shares that pass the difficulty check
