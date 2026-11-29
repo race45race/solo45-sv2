@@ -51,7 +51,6 @@ pub struct Config {
     pub stratum_port: u16,
     pub api_port: u16,
     pub web_port: u16,
-    pub sv2_port: u16,
     /// SOLO45_WEB_READERS: addresses or container names (resolved every minute: an app without a fixed IP)
     pub web_readers: Vec<String>,
     pub api_token: String,
@@ -90,7 +89,6 @@ impl Config {
             stratum_port: env("SOLO45_STRATUM_PORT", 3346),
             api_port: env("SOLO45_API_PORT", 3386),
             web_port: env("SOLO45_WEB_PORT", 0), // the status page; 0 = off (the Umbrel app sets 8346)
-            sv2_port: env("SOLO45_SV2_PORT", 0), // Stratum V2 (encrypted); 0 = off
             web_readers: std::env::var("SOLO45_WEB_READERS").unwrap_or_default().split(',')
                 .map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(), // e.g. the Solo45 dashboard's container
             api_token: env("SOLO45_API_TOKEN", String::new()),
@@ -101,7 +99,7 @@ impl Config {
             zmq_hashblock: env("BITCOIN_ZMQ_HASHBLOCK", String::new()),
             default_address: env("SOLO45_DEFAULT_ADDRESS", String::new()),
             force_default_address: env("SOLO45_FORCE_DEFAULT_ADDRESS", false),
-            coinbase_tag: crate::util::cap_tag(&env("SOLO45_COINBASE_TAG", "Solo45".to_string())), // at most 65 bytes (fits V1 and SV2)
+            coinbase_tag: crate::util::cap_tag(&env("SOLO45_COINBASE_TAG", "Solo45".to_string())), // at most 65 bytes (see util::MAX_TAG)
             max_conns_per_ip: env("SOLO45_MAX_CONNS_PER_IP", 64),
             start_diff: env("SOLO45_START_DIFF", 10000.0),
             min_diff: env("SOLO45_MIN_DIFF", 256.0),
@@ -192,9 +190,6 @@ fn write_synced(path: &str, body: &str) -> std::io::Result<()> {
 pub struct NewJob {
     pub job: Arc<Job>,
     pub clean: bool,
-    /// the miners' earlier work for this block must not be used any more (the node refused that job): Stratum V2
-    /// channels then get the new job the way a new block's work goes out, so older jobs go stale at once
-    pub flush: bool,
 }
 
 /// What a connected miner shows on the API (shared between its connection task and the pool).
@@ -214,8 +209,6 @@ pub struct WorkerInfo {
     pub last_height: Option<u64>,
     pub connected: f64,
     pub shares: VecDeque<(f64, f64)>,
-    /// "V1", "SV2 extended" or "SV2 standard"
-    pub protocol: &'static str,
 }
 
 impl WorkerInfo {
@@ -223,7 +216,7 @@ impl WorkerInfo {
         WorkerInfo {
             name: String::new(), ip: ip.to_string(), agent: String::new(), user: String::new(), address: String::new(),
             spk: Vec::new(), diff: 0.0, switches_at_once: false, accepted: 0, rejected: BTreeMap::new(), best: 0.0,
-            last_share: 0.0, last_height: None, connected: now, shares: VecDeque::new(), protocol: "V1",
+            last_share: 0.0, last_height: None, connected: now, shares: VecDeque::new(),
         }
     }
 }
@@ -255,12 +248,9 @@ pub struct Stats {
     pub check_times: VecDeque<u64>,
     last_proposal: f64,
     proposal_checked: HashSet<Vec<u8>>,
-    /// Stratum V2: the last new block's work reaching SV2 channels (job made -> sent), and recent times
-    pub sv2_switch: Value,
-    pub sv2_times: VecDeque<u64>,
     /// one reading a minute for the last 24 h: [time, pool TH/s over 5 min, miners]
     pub history: VecDeque<(u64, f64, usize)>,
-    /// the last 30 new blocks: how fast their work went out (V1, SV2), when the full template followed, the node's check
+    /// the last 30 new blocks: how fast their work went out, when the full template followed, the node's check
     pub recent: VecDeque<Value>,
     /// one reading a minute per miner name for the last 24 h: (time, TH/s over 5 min); for the per-miner chart
     pub worker_history: HashMap<String, VecDeque<(u64, f64)>>,
@@ -292,8 +282,6 @@ pub struct TplState {
 #[derive(Default)]
 pub struct Upd {
     pub clean: bool,
-    /// see NewJob::flush
-    pub flush: bool,
     /// have the node check this job now, not at the next routine check (a policy or payout change: a new kind of job)
     pub check: bool,
     /// a template the node already built (the long-poll's reply)
@@ -470,8 +458,6 @@ pub struct Pool {
     longpoll_waiting: AtomicBool,
     guard: Mutex<StallGuard>,
     policy: Mutex<PolicyState>,
-    /// the Stratum V2 port and authority key, for the API (set at start when SV2 is on)
-    pub sv2_info: RwLock<Value>,
     /// the readers' current addresses (SOLO45_WEB_READERS: IPs as given, names looked up every minute)
     pub readers: RwLock<Vec<std::net::Ipv4Addr>>,
     /// the latest hardware readings (temperature, fan, watts) of each connected miner, by IP (devices.rs)
@@ -505,7 +491,6 @@ impl Pool {
         Ok(Arc::new(Pool {
             guard: Mutex::new(StallGuard::new(events)),
             policy: Mutex::new(pstate),
-            sv2_info: RwLock::new(Value::Null),
             readers: RwLock::new(Vec::new()), // filled by resolve_readers
             devices: RwLock::new(HashMap::new()), // filled by devices::poll_loop
             rpc,
@@ -847,7 +832,7 @@ impl Pool {
                 drop(filtered_tpl);
                 self.install(&j);
                 let workers = self.worker_count();
-                let _ = self.job_tx.send(NewJob { job: j.clone(), clean: clean || new_block, flush: u.flush });
+                let _ = self.job_tx.send(NewJob { job: j.clone(), clean: clean || new_block });
                 let ms = t0.elapsed().as_millis() as u64;
                 if new_block {
                     self.note_switch(&j, ms, workers, u.source.as_deref().unwrap_or("node"));
@@ -949,7 +934,7 @@ impl Pool {
         st.held_at = 0.0;
         self.install(&j);
         let workers = self.worker_count();
-        let _ = self.job_tx.send(NewJob { job: j.clone(), clean: true, flush: false });
+        let _ = self.job_tx.send(NewJob { job: j.clone(), clean: true });
         let ms = t0.elapsed().as_millis() as u64;
         self.note_switch(&j, ms, workers, source);
         log!("INFO", "new network block {} ({}), now mining {} (spotted by the {})", j.height - 1, j.prev_hex, j.height, source);
@@ -1131,7 +1116,7 @@ impl Pool {
             self.policy.lock().unwrap().fallback_height = Some(job.height);
             let me = self.clone();
             tokio::spawn(async move {
-                let _ = me.update_template(Upd { clean: true, flush: true, check: true, ..Default::default() }).await;
+                let _ = me.update_template(Upd { clean: true, check: true, ..Default::default() }).await;
             });
         } else if job.empty {
             log!("ERROR", "the empty template for block {} failed the block check; ending the hold", job.height);
@@ -1332,23 +1317,6 @@ impl Pool {
                                      "rejected": rejected, "block": block}));
         while s.share_log.len() > 300 {
             s.share_log.pop_front();
-        }
-    }
-
-    /// A new block's work has reached a connection's SV2 channels `ms` after Core made the job.
-    pub fn note_sv2_switch(&self, height: u64, ms: u64, channels: usize) {
-        let mut s = self.stats.lock().unwrap();
-        let same = s.sv2_switch["height"].as_u64() == Some(height);
-        let ms = if same { ms.max(s.sv2_switch["ms"].as_u64().unwrap_or(0)) } else { ms };
-        if same {
-            s.sv2_times.pop_back();
-        }
-        push_capped(&mut s.sv2_times, ms);
-        let n = if same { s.sv2_switch["channels"].as_u64().unwrap_or(0) as usize + channels } else { channels };
-        s.sv2_switch = json!({"height": height, "ms": ms, "at": now_f(), "channels": n});
-        if let Some(r) = s.recent_for(height) {
-            r["sv2_ms"] = json!(ms);
-            r["channels"] = json!(n);
         }
     }
 
@@ -1918,7 +1886,6 @@ impl Pool {
                     "name": i.name, "ip": i.ip, "agent": i.agent, "address": i.address, "diff": i.diff,
                     "switches_at_once": i.switches_at_once, "accepted": i.accepted, "rejected": i.rejected,
                     "best": i.best, "last_share": i.last_share, "last_height": i.last_height, "connected": i.connected,
-                    "protocol": i.protocol,
                     "hashrate_5m": hashrate(i.shares.iter(), 300f64.min(since), now),
                     "hashrate_1h": hashrate(i.shares.iter(), 3600f64.min(since), now),
                 })
@@ -1954,7 +1921,6 @@ impl Pool {
         };
         let stall_s = settings.get("stall_guard_s").and_then(|v| v.as_f64()).unwrap_or(self.cfg.stall_guard_s);
         let policy_view = self.policy_view();
-        let sv2_info = self.sv2_info.read().unwrap().clone();
         json!({
             "now": now, "uptime": up, "engine": "solo45-core", "version": env!("CARGO_PKG_VERSION"),
             "pool": {
@@ -1975,7 +1941,6 @@ impl Pool {
                 "best_ever": st["best_ever"],
                 "blocks": st["blocks"],
                 "last_switch": s.last_switch,
-                "sv2_switch": {"last": s.sv2_switch, "ms_median": median(s.sv2_times.iter()), "blocks": s.sv2_times.len()},
                 "recent_blocks": s.recent.iter().collect::<Vec<_>>(),
                 "proposal": s.proposal,
                 "timing": {"build_ms": median(s.build_times.iter()), "blocks": s.build_times.len(),
@@ -1988,7 +1953,6 @@ impl Pool {
                 "needs_setup": self.default.read().unwrap().1.is_none(),
                 "tag": self.cfg.coinbase_tag,
                 "stratum_port": self.cfg.stratum_port,
-                "sv2": sv2_info,
                 "template_refresh_s": get_f("template_refresh_s", self.cfg.template_refresh_s),
                 "electricity_usd_kwh": settings.get("electricity_usd_kwh").cloned().unwrap_or(Value::Null),
                 "share_seconds": self.cfg.share_seconds,

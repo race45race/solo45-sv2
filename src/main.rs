@@ -17,7 +17,6 @@ mod policy;
 mod rpc;
 mod stallguard;
 mod stratum;
-mod sv2;
 mod util;
 mod zmq;
 
@@ -37,8 +36,6 @@ async fn main() -> Result<()> {
         Some("node") => node().await,
         Some("job") if args.len() == 5 => job_dump(&args[2], &args[3], &args[4]),
         Some("policy") if args.len() == 4 => policy_dump(&args[2], &args[3]),
-        Some("sv2-miner") if args.len() == 6 || args.len() == 7 =>
-            sv2::test_miner(&args[2], &args[3], &args[4], args[5].parse()?, args.get(6).map_or(Ok(0.0), |a| a.parse())?).await,
         Some("read-miner") if args.len() == 3 => {
             println!("{}", devices::read_once(&args[2]).await);
             Ok(())
@@ -74,14 +71,11 @@ async fn serve() -> Result<()> {
         let web = tokio::net::TcpListener::bind(("0.0.0.0", cfg.web_port)).await?;
         tokio::spawn(api::serve(pool.clone(), web, api::Kind::Web));
     }
-    if cfg.sv2_port != 0 {
-        let sv2 = sv2::Sv2::new(&cfg.data_dir)?;
-        let l = tokio::net::TcpListener::bind(("0.0.0.0", cfg.sv2_port)).await?;
-        *pool.sv2_info.write().unwrap() = json!({"port": cfg.sv2_port, "authority_pubkey": sv2.authority.public.to_string()});
-        log!("INFO", "Stratum V2 on :{} (authority key {})", cfg.sv2_port, sv2.authority.public);
-        tokio::spawn(sv2::serve(pool.clone(), sv2, l));
+    if std::env::var("SOLO45_SV2_PORT").map_or(false, |p| !p.is_empty() && p != "0") {
+        log!("WARNING", "SOLO45_SV2_PORT is set, but this version has no Stratum V2 (removed in 0.0.34): only Stratum V1 \
+                         on :{} is open", cfg.stratum_port);
     }
-    log!("INFO", "Solo45 SV2 {}: stratum on :{}, api on :{}{}, height {}, pays {} by default{}",
+    log!("INFO", "Solo45 Core {}: stratum on :{}, api on :{}{}, height {}, pays {} by default{}",
         env!("CARGO_PKG_VERSION"), cfg.stratum_port, cfg.api_port,
         if cfg.web_port != 0 { format!(", status page on :{}", cfg.web_port) } else { String::new() },
         pool.current().map_or(0, |j| j.height),

@@ -1,11 +1,12 @@
-<p align="center"><img src="docs/icon.svg" alt="Solo45 SV2" width="112"></p>
+<p align="center"><img src="docs/icon.svg" alt="Solo45 Core" width="112"></p>
 
-# Solo45 SV2
+# Solo45 Core
 
 **A fast solo Bitcoin mining pool in Rust, for your own node.** Test version.
 
-Solo45 SV2 is a separate app from [Solo45](https://github.com/race45race/solo45): the same solo pool rewritten in Rust,
-with Stratum V2 (it was called Solo45 Core until 0.0.18; the repository and image keep that name). It builds work
+Solo45 Core is a separate app from [Solo45](https://github.com/race45race/solo45): the same solo pool rewritten in
+Rust, speaking Stratum V1 to your miners. (It was called Solo45 SV2 from 0.0.19 to 0.0.33, while it also had a
+Stratum V2 port; Stratum V2 was taken out again in 0.0.34.) It builds work
 from your own Bitcoin node, puts your address in the coinbase and pays any block you find straight to you, with
 no pool fee. It runs next to the Solo45 app, on its own port, so you can move miners over one at a time.
 
@@ -27,58 +28,48 @@ no pool fee. It runs next to the Solo45 app, on its own port, so you can move mi
   (adjustable), instead of your miners hashing on an old block for 10 minutes.
 - **Backup and restore** of the payout address, settings, per-miner difficulty and policy (also reads a Solo45
   dashboard backup).
-- **Stratum V2** (encrypted, on its own port), built on the Stratum V2 reference implementation's crates: Noise
-  handshake with this pool's authority key, standard channels (header-only mining: Braiins OS, AxeOS "standard")
-  and extended channels (AxeOS "extended", the reference Translator Proxy), the reference share checks and vardiff.
-  Same work, payout and block checks as the V1 port; found blocks take the same save-first path. Tested end to end
-  on a private regtest chain (blocks with segwit transactions accepted by the node, over both channel types) and on
-  mainnet templates. `solo45-core sv2-miner <host:port> <authority key> <user> <shares>` is a small CPU test miner
-  for standard channels.
 - **The full Solo45 dashboard (Umbrel app):** the app also runs its own copy of the
-  [Solo45](https://github.com/race45race/solo45) dashboard, named Solo45 SV2 and reading only this pool: Home,
+  [Solo45](https://github.com/race45race/solo45) dashboard, named Solo45 Core and reading only this pool: Home,
   Details and Settings tabs with fleet hashrate and odds, every miner's temperature, fan, watts and tuning, best shares
   and journeys, block timing, luck, network and node, phone alerts and backup. It needs nothing from the Solo45 app.
 - **Built-in status page** (also without Umbrel): hashrate over 24 hours, live shares, each miner's best share ever, each miner's temperature, fan
-  and watts (read every 30 s from Bitaxes over AxeOS and from Braiins OS and Canaan Avalon miners over port 4028; read only, no logins), the pool settings (job updates, always pay my address, empty block first, electricity price and power cost a day), each miner's share difficulty (automatic, seconds per share or fixed), a 24-hour chart per miner, the last 30 new blocks (work to V1 and SV2 miners, full template, node's check), block switch times (V1 and
-  SV2), the node's block check, settings and backup/restore. `?screenshot` hides the payout address and miner IPs.
-- **Small and fast.** One binary. Load test (tools/load_test.py) with 100 Stratum V1 and 20 Stratum V2 miners on
-  mainnet templates for 12 minutes: 7,469 shares, 0.7% of one CPU core, 33-76 MB of memory, a new block's work to
-  all 100 V1 miners in 1 ms and to all 20 SV2 channels in 2 ms.
-- **Tested on every release:** GitHub runs the private regtest chain tests (real blocks over V1 and both kinds of
-  SV2 channel, a block the node refuses, the stall guard) before a version reaches the app store.
-
-Planned: job declaration, a proxy mode and public stats pages.
+  and watts (read every 30 s from Bitaxes over AxeOS and from Braiins OS and Canaan Avalon miners over port 4028; read only, no logins), the pool settings (job updates, always pay my address, empty block first, electricity price and power cost a day), each miner's share difficulty (automatic, seconds per share or fixed), a 24-hour chart per miner, the last 30 new blocks (work to the miners, full template, node's check), block switch times, the node's block
+  check, settings and backup/restore. `?screenshot` hides the payout address and miner IPs.
+- **Small and fast.** One binary. Load test (tools/load_test.py, 0.0.2x with 100 Stratum V1 miners on mainnet
+  templates for 12 minutes): 0.7% of one CPU core, 33-76 MB of memory, a new block's work to all 100 miners in 1 ms.
+- **Tested on every release:** GitHub runs the private regtest chain tests (real blocks, also while the node is down
+  and starting, a block the node refuses, the stall guard, IPC templates) before a version reaches the app store.
 
 ## Screenshots
 
-The Solo45 SV2 dashboard, what opens from the Umbrel home screen (screenshot mode: payout address and miner IPs
-hidden). Home: fleet hashrate, odds, best share, power and every miner:
+The Solo45 Core dashboard, what opens from the Umbrel home screen (screenshot mode: payout address and miner IPs
+hidden; taken while the app was still called Solo45 SV2). Home: fleet hashrate, odds, best share, power and every miner:
 
-<p align="center"><img src="docs/gallery/4-dashboard-home.png" alt="Solo45 SV2 dashboard, Home" width="90%"></p>
+<p align="center"><img src="docs/gallery/4-dashboard-home.png" alt="Solo45 Core dashboard, Home" width="90%"></p>
 
 [Details](docs/gallery/5-dashboard-details.png): live shares, best share by miner and the journey to beat it, luck,
 tuning report, Avalon controls, block switch times.
-[Settings](docs/gallery/6-dashboard-settings.png): pool settings, share difficulty per miner, the Stratum V2 key and
-pool URL, template policy, phone alerts.
+[Settings](docs/gallery/6-dashboard-settings.png): pool settings, share difficulty per miner, pool URL, template
+policy, phone alerts.
 
 The pool's own built-in status page (for running without Umbrel):
 
-<p align="center"><img src="docs/gallery/1-overview.png" alt="Solo45 SV2 status page" width="78%">
-&nbsp;<img src="docs/gallery/3-phone.jpg" alt="Solo45 SV2 on a phone" width="19%"></p>
+<p align="center"><img src="docs/gallery/1-overview.png" alt="Solo45 Core status page" width="78%">
+&nbsp;<img src="docs/gallery/3-phone.jpg" alt="Solo45 Core on a phone" width="19%"></p>
 
 [The whole page](docs/gallery/2-full-page.png): live shares, payout, template policy, stall guard.
 
 ## Install on Umbrel
 
 1. Add the community app store `https://github.com/race45race/solo45` in umbrelOS (App Store → ⋯ → Community App
-   Stores) and install **Solo45 SV2**. It needs the **Bitcoin Node** app, fully synced.
-2. Open Solo45 SV2 (its dashboard) and enter your **payout address** on the Settings tab. Your node checks it before it's saved.
+   Stores) and install **Solo45 Core**. It needs the **Bitcoin Node** app, fully synced.
+2. Open Solo45 Core (its dashboard) and enter your **payout address** on the Settings tab. Your node checks it before it's saved.
 3. Point a miner at **`stratum+tcp://<your Umbrel's IP>:3346`**. Keep a backup pool set on every miner.
 
 Keep port 3346 on your home network: don't forward it to the internet.
 
 **Optional, faster templates (IPC):** in the Bitcoin Node app, turn on **Settings → IPC Mining Interface** (Bitcoin
-Core 32+, it restarts the node). Solo45 SV2 (app 0.0.32+) then takes its block templates over Bitcoin Core's IPC mining
+Core 32+, it restarts the node). Solo45 Core (app 0.0.32+) then takes its block templates over Bitcoin Core's IPC mining
 interface: a new block's full work is ready in milliseconds instead of a `getblocktemplate` call, and routine
 refreshes with thousands of transactions take ~20 ms. The app sees the node's folder read-only, only for the socket.
 With the setting off nothing changes: it uses RPC as before, and it falls back to RPC by itself whenever IPC isn't
@@ -109,13 +100,12 @@ reverse proxy that checks a login, or an SSH tunnel.
 | `SOLO45_STRATUM_PORT` | 3346 | port for miners |
 | `SOLO45_API_PORT` | 3386 | Solo45-compatible API (local or `X-Solo45-Token`) |
 | `SOLO45_WEB_PORT` | 0 (off) | status page |
-| `SOLO45_SV2_PORT` | 0 (off) | Stratum V2 port (the authority key is made on first start, in sv2-authority.json) |
 | `SOLO45_WEB_READERS` | | addresses or container names (looked up every minute) that may read the status, share feed and history on the status page's port and set per-miner difficulty (the Solo45 dashboard) |
 | `SOLO45_API_TOKEN` | | shared secret for the API |
 | `SOLO45_DATA_DIR` | . | state.json, blocks_found.jsonl |
 | `SOLO45_LOG_FILE` | stdout | log file, rotated at 20 MB |
 | `BITCOIN_RPC_URL` | http://127.0.0.1:8332/ | IPv6 in brackets, e.g. `http://[::1]:8332/` |
-| `SOLO45_COINBASE_TAG` | Solo45 | text in each block's coinbase (cut to 65 bytes, the most that fits with Stratum V2's extranonce) |
+| `SOLO45_COINBASE_TAG` | Solo45 | text in each block's coinbase (cut to 65 bytes so the coinbase script always fits) |
 | `BITCOIN_RPC_USER` / `_PASS` / `_COOKIE` | | node login (user/pass, or the cookie file) |
 | `BITCOIN_ZMQ_HASHBLOCK` | | e.g. tcp://127.0.0.1:28332; without it Core polls every 100 ms |
 | `SOLO45_DEFAULT_ADDRESS` | | payout address (or set it on the status page) |
@@ -138,13 +128,13 @@ API, so tools written for Solo45 work with Core.
 container's default gateway (umbrelOS's login-checking app gateway). Changes there also need a same-origin browser
 request (`Sec-Fetch-Site: same-origin`, or an `Origin` matching `Host`), and, when `SOLO45_API_TOKEN` is set (as on
 Umbrel), the token as `X-Solo45-Token` from anything but the machine itself: anything on the host also arrives from the
-gateway, and outside a browser those headers are easy to fake. On Umbrel, change settings in the Solo45 SV2 dashboard
+gateway, and outside a browser those headers are easy to fake. On Umbrel, change settings in the Solo45 Core dashboard
 (it uses the API with the token). Addresses in `SOLO45_WEB_READERS` (the Solo45
 dashboard) may only read `/api/state`, `/api/shares` and `/api/history`, and POST `/api/worker`.
 
 | Route | | |
 |---|---|---|
-| `GET /api/state` | snapshot | `pool` (height, hashrate_1h / _5m in H/s, network_diff, accepted, rejected, best, last_switch, sv2_switch, timing, policy, …), `workers` (name, ip, agent, address, diff, hashrate, accepted, rejected, last_share, best_ever, override, device: temp, vr_temp, fan, watts), `sv2` (port, authority key), `version`, `uptime` |
+| `GET /api/state` | snapshot | `pool` (height, hashrate_1h / _5m in H/s, network_diff, accepted, rejected, best, last_switch, timing, policy, ipc, …), `workers` (name, ip, agent, address, diff, hashrate, accepted, rejected, last_share, best_ever, override, device: temp, vr_temp, fan, watts), `version`, `uptime` |
 | `GET /api/shares?since=N` | live share feed | shares with a sequence number above N (worker, diff, share difficulty, time) |
 | `GET /api/history` | 24 h chart | `{"history": [[time, hashrate TH/s, miners], …]}`; `?worker=NAME`: that miner's `[[time, TH/s], …]` |
 | `GET /api/export` | backup | settings, per-miner overrides, policy, last difficulties |
@@ -167,7 +157,7 @@ curl -s -X POST localhost:3386/api/worker -H 'Content-Type: application/json' -d
 cargo test --release && cargo build --release
 ```
 
-Building needs Rust 1.88 or newer (the Stratum V2 and IPC crates; the Docker image builds with 1.100) and the Cap'n Proto compiler and its standard schemas for the IPC client, e.g. on Debian/Ubuntu
+Building needs Rust 1.88 or newer (the IPC crates; the Docker image builds with 1.100) and the Cap'n Proto compiler and its standard schemas for the IPC client, e.g. on Debian/Ubuntu
 `apt-get install capnproto libcapnp-dev`.
 
 MIT license.

@@ -3,9 +3,9 @@
 
   python3 tools/test_ipc.py        (needs ~/solo45-test/bitcoin-32.1 with libexec/bitcoin-node)
 
-Its own node (datadir ~/solo45-test/core-ipc-node, RPC 18653, ZMQ 28654) and Core (V1 3360, API 3400, SV2 34270,
-data ~/solo45-test/core-ipc). With ~300 transactions waiting, an SV2 test miner finds blocks (on regtest every share
-is one) and the test checks that Core connected over IPC, built its jobs from IPC templates, that the node accepted
+Its own node (datadir ~/solo45-test/core-ipc-node, RPC 18653, ZMQ 28654) and Core (V1 3360, API 3400,
+data ~/solo45-test/core-ipc). With ~300 transactions waiting, a Stratum V1 test miner finds blocks (on regtest a
+share is easily one) and the test checks that Core connected over IPC, built its jobs from IPC templates, that the node accepted
 every block, that the blocks carry the waiting transactions and pay the payout address; that with the template
 policy filtering Core uses getblocktemplate instead (blocks still accepted, the API says why) and goes back to IPC
 when it stops; that no template was skipped; that with empty-block-first a new block's empty job takes its header
@@ -15,12 +15,15 @@ Core pointed at a socket that isn't there mines through getblocktemplate as befo
 """
 import json, os, subprocess, sys, time, urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_miner as tm  # noqa: E402
+
 HOME = os.path.expanduser("~")
 BIN = os.path.join(HOME, "solo45-test/bitcoin-32.1")
 NODE = os.path.join(HOME, "solo45-test/core-ipc-node")
 DATA = os.path.join(HOME, "solo45-test/core-ipc")
 CORE = os.path.join(HOME, "solo45-core/target/release/solo45-core")
-V1, API, SV2, RPC, ZMQ = 3360, 3400, 34270, 18653, 28654
+V1, API, RPC, ZMQ = 3360, 3400, 18653, 28654
 SOCK = os.path.join(NODE, "regtest/node.sock")
 results = []
 
@@ -95,8 +98,7 @@ def start_core(sock, payout, extra=None):
         p = os.path.join(DATA, f)
         if os.path.exists(p):
             os.replace(p, p + ".old")
-    env = dict(os.environ, SOLO45_STRATUM_PORT=str(V1), SOLO45_API_PORT=str(API), SOLO45_SV2_PORT=str(SV2),
-               SOLO45_DATA_DIR=DATA, SOLO45_LOG_FILE=os.path.join(DATA, "pool.log"), SOLO45_DEFAULT_ADDRESS=payout,
+    env = dict(os.environ, SOLO45_STRATUM_PORT=str(V1), SOLO45_API_PORT=str(API), SOLO45_DATA_DIR=DATA, SOLO45_LOG_FILE=os.path.join(DATA, "pool.log"), SOLO45_DEFAULT_ADDRESS=payout,
                SOLO45_START_DIFF="0.00001", SOLO45_MIN_DIFF="0.00001", SOLO45_MINER_READINGS="0",
                SOLO45_IPC_SOCKET=sock, BITCOIN_RPC_URL="http://127.0.0.1:%d/" % RPC,
                BITCOIN_RPC_COOKIE=os.path.join(NODE, "regtest/.cookie"), BITCOIN_ZMQ_HASHBLOCK="tcp://127.0.0.1:%d" % ZMQ)
@@ -105,8 +107,7 @@ def start_core(sock, payout, extra=None):
     for _ in range(80):
         try:
             api()
-            if os.path.exists(os.path.join(DATA, "sv2-authority.json")):
-                return core
+            return core
         except Exception:
             pass
         time.sleep(0.25)
@@ -114,9 +115,7 @@ def start_core(sock, payout, extra=None):
 
 
 def mine(shares):
-    pub = json.load(open(os.path.join(DATA, "sv2-authority.json")))["public"]
-    subprocess.run(["timeout", "60", CORE, "sv2-miner", "127.0.0.1:%d" % SV2, pub, "ipctest", str(shares), "2"],
-                   capture_output=True, text=True)
+    tm.mine_blocks(V1, "ipctest", shares, lambda: int(cli("getblockcount")))
 
 
 def ipc_state():

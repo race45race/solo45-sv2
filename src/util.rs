@@ -90,10 +90,8 @@ pub fn bip34_push(height: u64) -> Vec<u8> {
     }
 }
 
-/// The longest coinbase tag that works on both ports. The coinbase script may be at most 100 bytes. Stratum V2's
-/// channel library writes the tag as "Sv2/<tag>//" (7 bytes more with its push) and plans for an 8-byte height push
-/// plus our 19-byte extranonce and its push byte: 8 + 7 + 65 + 1 + 19 = 100. (V1 alone would allow one 75-byte push;
-/// a tag of 66-75 bytes would make every Stratum V2 channel refuse to open, 76+ made every V1 job fail.)
+/// The longest coinbase tag. The coinbase script may be at most 100 bytes: the height push, the tag's push and the
+/// extranonce with its push byte must fit. 65 leaves room to spare (a tag of 76+ bytes made every job fail).
 pub const MAX_TAG: usize = 65;
 
 /// The coinbase tag cut to MAX_TAG bytes at a character boundary (a longer tag would make every job fail).
@@ -408,7 +406,6 @@ mod tests {
         // V1: height push (4 bytes until block 8,388,607) + the tag's push + the 4 + 8-byte extranonce and its push
         let v1 = bip34_push(8_388_607).len() + push(cap_tag(&"x".repeat(200)).as_bytes()).len() + 1 + 12;
         assert!(v1 <= 100, "{}", v1);
-        // (Stratum V2's budget is checked against the channel library itself in sv2::tests)
     }
 
     #[test]

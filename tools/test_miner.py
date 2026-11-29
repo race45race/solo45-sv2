@@ -133,6 +133,47 @@ def err_code(r):
     return r["error"][0] if r.get("error") else None
 
 
+def job_height(job):
+    """The height in a job's coinbase (its BIP34 push, after the 42-byte coinbase start; heights above 16)."""
+    cb1 = bytes.fromhex(job[2])
+    return int.from_bytes(cb1[43:43 + cb1[42]], "little")
+
+
+def mine_blocks(port, user, n, height, timeout=20, host="127.0.0.1"):
+    """For the regtest tests: mine n blocks over Stratum V1, each on the work for the next height (on regtest a share
+    that meets the block target is a block). height() gives the node's block count. Returns the blocks the node took."""
+    global HOST, PORT
+    HOST, PORT = host, port
+    c = Client()
+    en1 = bytes.fromhex(c.call("mining.subscribe", ["regtest-miner/1.0"])["result"][1])
+    c.call("mining.authorize", [user, "x"])
+    took = 0
+    try:
+        for i in range(n):
+            h = height()
+            end, job = time.time() + timeout, None
+            while time.time() < end:
+                if c.job and job_height(c.job) > h:
+                    job = c.job
+                    break
+                c.wait_note("mining.notify", 1)
+            if not job:
+                break
+            b = int(job[6], 16)
+            target = min((b & 0xFFFFFF) << (8 * ((b >> 24) - 3)), int(DIFF1 / c.diff))
+            en2, ntime, version = (i + 1).to_bytes(8, "big"), int(job[7], 16), int(job[5], 16)
+            pre = header_for(job, en1, en2, ntime, 0, version)[:76]
+            nonce = next(x for x in range(1 << 32) if int.from_bytes(sha256d(pre + struct.pack("<I", x)), "little") <= target)
+            submit(c, job, en2, ntime, nonce)
+            end = time.time() + 10
+            while time.time() < end and height() == h:
+                time.sleep(0.1)
+            took += height() > h
+    finally:
+        c.s.close()
+    return took
+
+
 def main():
     t0 = time.time()
     # --- a normal miner ---

@@ -200,17 +200,17 @@ async fn handle(pool: Arc<Pool>, stream: TcpStream, peer: SocketAddr, kind: Kind
                 return;
             }
             if !trusted {
-                log!("WARNING", "status page: refused a request from {} (open Solo45 SV2 from the Umbrel home screen)", peer.ip());
-                (403, Body::Json(json!({"error": "open Solo45 SV2 from your Umbrel's home screen"})))
+                log!("WARNING", "status page: refused a request from {} (open Solo45 Core from the Umbrel home screen)", peer.ip());
+                (403, Body::Json(json!({"error": "open Solo45 Core from your Umbrel's home screen"})))
             } else if method == "GET" && (path == "/" || path.starts_with("/?")) {
                 (200, Body::Html(PAGE))
             } else if method == "POST" && !q.same_origin() {
-                (403, Body::Json(json!({"error": "changes are only accepted from the Solo45 SV2 page itself"})))
+                (403, Body::Json(json!({"error": "changes are only accepted from the Solo45 Core page itself"})))
             } else if method == "POST" && !web_change_ok(peer.ip(), &pool.cfg.api_token, &q.token) {
                 // anything on the Umbrel host (or an app on the host's network) also comes from the gateway, and
                 // headers are easy to fake outside a browser: with an app token set, changes need it here too
                 log!("WARNING", "status page: refused a change from {} without the app's token", peer.ip());
-                (403, Body::Json(json!({"error": "changes need the app's token here; on Umbrel, use the Solo45 SV2 dashboard"})))
+                (403, Body::Json(json!({"error": "changes need the app's token here; on Umbrel, use the Solo45 Core dashboard"})))
             } else {
                 if matches!((method.as_str(), p), ("GET", "/api/state" | "/api/export" | "/api/shares" | "/api/history")
                     | ("POST", "/api/worker" | "/api/settings" | "/api/payout" | "/api/policy" | "/api/restore")) {
