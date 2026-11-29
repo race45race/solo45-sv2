@@ -1236,29 +1236,49 @@ impl Pool {
     /// submitblock said "duplicate": the node already has this block. Whether it is in the node's chain decides what
     /// that means. Bitcoin Core also says "duplicate" when a block it stored but did not make its tip is sent again
     /// (the first time it said "inconclusive": another block at that height won), so a resend alone doesn't prove it.
+    /// Asks until the node answers (it has just answered submitblock, so that is at once unless it restarts right now):
+    /// a block is never recorded as accepted on a guess. If the pool stops first, the block's last line stays
+    /// "sending" and the next start sends it again.
     async fn duplicate_result(&self, hash: &str, resent: bool) -> Value {
-        let conf = match self.rpc.call_t("getblock", json!([hash, 1]), 10).await {
-            Ok(b) => b["confirmations"].as_i64(),
-            Err(_) => None,
-        };
-        match conf {
-            Some(c) if c >= 1 => {
-                log!("CRITICAL", "submitblock {}: the node already had it{}, and it is in the node's chain", hash,
-                     if resent { " from an earlier try" } else { "" });
-                Value::Null
-            }
-            Some(_) => {
-                log!("CRITICAL", "submitblock {}: the node has it, but another block at this height is its tip (lost the \
-                                  race, unless the next block builds on it)", hash);
-                json!("inconclusive")
-            }
-            None if resent => {
-                // the node can't be asked: an earlier try that failed on our side reached it after all, and "duplicate"
-                // means it found the block valid ("duplicate-invalid" says otherwise)
-                log!("CRITICAL", "submitblock {}: the node already had it from an earlier try", hash);
-                Value::Null
-            }
-            None => json!("duplicate"),
+        let mut attempt = 0u32;
+        let mut last_log: Option<Instant> = None;
+        loop {
+            attempt += 1;
+            let b = match self.rpc.call_t("getblock", json!([hash, 1]), 10).await {
+                Ok(b) => b,
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg.contains("RPC getblock error") && !msg.contains("-28") {
+                        log!("CRITICAL", "submitblock {}: the node already has it, but won't show it ({}): recorded as duplicate", hash, msg);
+                        return json!("duplicate");
+                    }
+                    if last_log.map_or(true, |t| t.elapsed().as_secs_f64() >= 60.0) {
+                        last_log = Some(Instant::now());
+                        log!("CRITICAL", "submitblock {}: the node already has it; asking whether it is in its chain failed: {}; \
+                                          asking again until it answers", hash, msg);
+                    }
+                    let gap = if attempt < SUBMIT_TRIES { SUBMIT_RETRY_S } else { SUBMIT_SLOW_S };
+                    tokio::time::sleep(Duration::from_secs_f64(gap)).await;
+                    continue;
+                }
+            };
+            return match b["confirmations"].as_i64() {
+                Some(c) if c >= 1 => {
+                    log!("CRITICAL", "submitblock {}: the node already had it{}, and it is in the node's chain", hash,
+                         if resent { " from an earlier try" } else { "" });
+                    Value::Null
+                }
+                Some(_) => {
+                    log!("CRITICAL", "submitblock {}: the node has it, but another block at this height is its tip (lost \
+                                      the race, unless the next block builds on it)", hash);
+                    json!("inconclusive")
+                }
+                None => {
+                    log!("CRITICAL", "submitblock {}: getblock answered with no confirmation count, so it is not \
+                                      recorded as accepted", hash);
+                    json!("duplicate")
+                }
+            };
         }
     }
 

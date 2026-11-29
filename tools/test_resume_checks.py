@@ -6,9 +6,10 @@ Three blocks are saved in blocks_found.jsonl as "sending" (never answered), as i
          sent again it says "duplicate": Core must record it as inconclusive, NOT as accepted
   won    the node already has it in its chain: "duplicate" again, and Core records it as accepted
   new    a valid block the node has never seen, for the next height: Core sends it and the node takes it
-Core then starts behind a stand-in that answers its first getblockcount calls with -28 ("still starting"): it must
-keep asking (not give up until its next restart), then deal with all three.
-  python3 tools/test_resume_checks.py
+Core then starts behind a stand-in that answers its first getblockcount and getblock calls with -28 ("still
+starting"): it must keep asking for the block count (not give up until its next restart), keep asking whether a
+"duplicate" block is in the chain (never guess "accepted"), then deal with all three.
+  python3 tools/test_resume_checks.py      (GBC_FAILS=0: the node answers at once; PROXY_METHODS: what fails at first)
 """
 import json, os, subprocess, sys, time
 
@@ -79,8 +80,9 @@ def main():
                                 "hex": b.get("hex") or cli("getblock", b["hash"], "0")}) + "\n")
 
     fails = os.environ.get("GBC_FAILS", "4")  # 0: the node answers at once (to look at the "duplicate" check alone)
+    methods = os.environ.get("PROXY_METHODS", "getblockcount,getblock")
     proxy = subprocess.Popen([sys.executable, os.path.join(HERE, "rpc_warmup_proxy.py"), str(PROXY), "18543", fails,
-                              "getblockcount"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                              methods], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     time.sleep(1)
     env = dict(os.environ, SOLO45_STRATUM_PORT=str(STRATUM), SOLO45_API_PORT=str(API), SOLO45_DATA_DIR=DATA,
                SOLO45_LOG_FILE=os.path.join(DATA, "pool.log"), SOLO45_DEFAULT_ADDRESS=addr,
@@ -93,9 +95,12 @@ def main():
             time.sleep(0.5)
         took = time.time() - t0
         log = open(os.path.join(DATA, "pool.log"), errors="replace").read()
-        if fails != "0":
+        if fails != "0" and "getblockcount" in methods:
             check("with the node's block count not available at first, Core kept asking instead of giving up",
                   "can't be asked yet" in log and "the node answers again" in log, f"{took:.0f} s")
+        if fails != "0" and "getblock" in methods.split(","):
+            check("with getblock not available at first, Core asked again whether the 'duplicate' blocks are in the chain",
+                  "asking whether it is in its chain failed" in log)
         check("the losing block is recorded as inconclusive, not as accepted",
               last_result(lost["hash"]) == "inconclusive" and f"submitblock {lost['hash']}: accepted" not in log,
               last_result(lost["hash"]))

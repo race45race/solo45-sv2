@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Test stand-in between Solo45 Core and the regtest node: answers the first N calls of one RPC method (submitblock
-unless given) with bitcoind's "still starting up" error (RPC code -28), then forwards everything to the real node.
-  python3 tools/rpc_warmup_proxy.py <listen port> <node port> <how many -28 answers> [method]
+"""Test stand-in between Solo45 Core and the regtest node: answers the first N calls of each given RPC method
+(submitblock unless given; several comma-separated) with bitcoind's "still starting up" error (RPC code -28), then
+forwards everything to the real node.
+  python3 tools/rpc_warmup_proxy.py <listen port> <node port> <how many -28 answers> [method[,method...]]
 """
 import http.server, json, sys, urllib.request
 
 LISTEN, NODE, FAILS = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
-METHOD = sys.argv[4] if len(sys.argv) > 4 else "submitblock"
-left = [FAILS]
+left = {m: FAILS for m in (sys.argv[4] if len(sys.argv) > 4 else "submitblock").split(",")}
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -19,11 +19,12 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         req = json.loads(body)
-        if req.get("method") == METHOD and left[0] > 0:
-            left[0] -= 1
+        m = req.get("method")
+        if left.get(m, 0) > 0:
+            left[m] -= 1
             out = json.dumps({"result": None, "id": req.get("id"),
                               "error": {"code": -28, "message": "Loading block index..."}}).encode()
-            print("answered %s with -28" % METHOD, flush=True)
+            print("answered %s with -28" % m, flush=True)
             status = 500
         else:
             r = urllib.request.Request(f"http://127.0.0.1:{NODE}/", body,
