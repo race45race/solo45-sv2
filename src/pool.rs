@@ -37,6 +37,8 @@ pub const SUBMIT_RETRY_S: f64 = 2.0;
 pub const SUBMIT_SLOW_S: f64 = 5.0;
 pub const SUBMIT_SLOWER_AFTER_S: f64 = 600.0;
 pub const SUBMIT_IDLE_S: f64 = 30.0;
+/// At start, a saved block that was never answered waits for the node's block count: asked again this often.
+pub const RESUME_RETRY_S: f64 = 5.0;
 pub const MAX_JOBS: usize = 40;
 
 /// Stand-in payout script for block checks before any payout address is known.
@@ -1148,7 +1150,7 @@ impl Pool {
     }
 
     /// Save, then submit a found block: tries again for as long as the node can't be reached or is starting (see
-    /// SUBMIT_TRIES); the node's own verdict ends it. "duplicate" after a resend means an earlier try got through.
+    /// SUBMIT_TRIES); the node's own verdict ends it. A "duplicate" is checked against the node's chain.
     pub async fn found_block(self: Arc<Self>, worker: String, ip: String, address: String, job: Arc<Job>,
                              header: [u8; 80], coinbase: Vec<u8>, share_diff: f64) {
         let block_hex = hex::encode(job.block(&header, &coinbase));
@@ -1175,7 +1177,7 @@ impl Pool {
 
     /// Send a saved block to the node until it answers (however long that takes, see SUBMIT_TRIES), then record the
     /// answer: in blocks_found.jsonl, the API's block list, and a fresh job. `resent`: it may have reached the node
-    /// before (a block resumed after a restart), so "duplicate" means it got there.
+    /// before (a block resumed after a restart); a "duplicate" is then checked against the node's chain.
     async fn submit_and_record(self: Arc<Self>, mut record: Value, block_hex: String, mut resent: bool) {
         let hash = record["hash"].as_str().unwrap_or("").to_string();
         self.submitting.fetch_add(1, Ordering::SeqCst);
@@ -1206,11 +1208,10 @@ impl Pool {
                 }
             }
         };
-        self.submitting.fetch_sub(1, Ordering::SeqCst);
-        if result == json!("duplicate") && resent {
-            log!("CRITICAL", "submitblock {}: the node already had it from an earlier try", hash);
-            result = Value::Null;
+        if result == json!("duplicate") {
+            result = self.duplicate_result(&hash, resent).await;
         }
+        self.submitting.fetch_sub(1, Ordering::SeqCst);
         if result.is_null() {
             log!("CRITICAL", "submitblock {}: accepted by the node", hash);
         } else {
@@ -1230,6 +1231,35 @@ impl Pool {
                 log!("WARNING", "template after our block: {}", e);
             }
         });
+    }
+
+    /// submitblock said "duplicate": the node already has this block. Whether it is in the node's chain decides what
+    /// that means. Bitcoin Core also says "duplicate" when a block it stored but did not make its tip is sent again
+    /// (the first time it said "inconclusive": another block at that height won), so a resend alone doesn't prove it.
+    async fn duplicate_result(&self, hash: &str, resent: bool) -> Value {
+        let conf = match self.rpc.call_t("getblock", json!([hash, 1]), 10).await {
+            Ok(b) => b["confirmations"].as_i64(),
+            Err(_) => None,
+        };
+        match conf {
+            Some(c) if c >= 1 => {
+                log!("CRITICAL", "submitblock {}: the node already had it{}, and it is in the node's chain", hash,
+                     if resent { " from an earlier try" } else { "" });
+                Value::Null
+            }
+            Some(_) => {
+                log!("CRITICAL", "submitblock {}: the node has it, but another block at this height is its tip (lost the \
+                                  race, unless the next block builds on it)", hash);
+                json!("inconclusive")
+            }
+            None if resent => {
+                // the node can't be asked: an earlier try that failed on our side reached it after all, and "duplicate"
+                // means it found the block valid ("duplicate-invalid" says otherwise)
+                log!("CRITICAL", "submitblock {}: the node already had it from an earlier try", hash);
+                Value::Null
+            }
+            None => json!("duplicate"),
+        }
     }
 
     /// Every minute: look up the readers given by name (another app's container, which has no fixed IP on umbrelOS
@@ -1264,7 +1294,7 @@ impl Pool {
     }
     /// At start: a block saved as "sending" whose answer never came (the pool stopped while it was still sending it,
     /// for example during a long node restart) goes to the node again if it can still count: it is for the next block, or the node's
-    /// newest block (it may already have it: then "duplicate" = it got there). Older ones are recorded as stale, so
+    /// newest block (it may already have it: a "duplicate" is checked against its chain). Older ones are recorded as stale, so
     /// they aren't looked at again.
     async fn resume_unsent(self: Arc<Self>) {
         let path = format!("{}/blocks_found.jsonl", self.cfg.data_dir);
@@ -1280,13 +1310,25 @@ impl Pool {
         if unsent.is_empty() {
             return;
         }
-        let tip = match self.rpc.call_t("getblockcount", json!([]), 10).await {
-            Ok(v) => v.as_u64().unwrap_or(0),
-            Err(e) => {
-                log!("CRITICAL", "{} saved block(s) were never answered by the node, and it can't be asked now: {}", unsent.len(), e);
-                return;
+        // the node answered moments ago (the pool waits for it before it starts), but it may be restarting right now:
+        // ask until it answers, so a saved block doesn't wait for the pool's next restart
+        let mut said: Option<Instant> = None;
+        let tip = loop {
+            match self.rpc.call_t("getblockcount", json!([]), 10).await {
+                Ok(v) => break v.as_u64().unwrap_or(0),
+                Err(e) => {
+                    if said.map_or(true, |t| t.elapsed().as_secs_f64() >= 300.0) {
+                        said = Some(Instant::now());
+                        log!("CRITICAL", "{} saved block(s) were never answered by the node, and it can't be asked yet: {} \
+                                          (asking again every {} s)", unsent.len(), e, RESUME_RETRY_S);
+                    }
+                    tokio::time::sleep(Duration::from_secs_f64(RESUME_RETRY_S)).await;
+                }
             }
         };
+        if said.is_some() {
+            log!("CRITICAL", "the node answers again (block count {}): looking at the saved block(s) now", tip);
+        }
         for v in unsent {
             let height = v["height"].as_u64().unwrap_or(0);
             let hash = v["hash"].as_str().unwrap_or("").to_string();
