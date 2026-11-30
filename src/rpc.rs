@@ -52,7 +52,7 @@ pub struct Rpc {
     cookie_path: Option<String>,
     userpass: Option<String>,
     auth: Mutex<Option<String>>,
-    idle: std::sync::Mutex<Vec<(TcpStream, Instant)>>,
+    idle: parking_lot::Mutex<Vec<(TcpStream, Instant)>>,
 }
 
 impl Rpc {
@@ -71,7 +71,7 @@ impl Rpc {
             cookie_path,
             userpass: if user.is_empty() { None } else { Some(format!("{}:{}", user, pass)) },
             auth: Mutex::new(None),
-            idle: std::sync::Mutex::new(Vec::new()),
+            idle: parking_lot::Mutex::new(Vec::new()),
         })
     }
 
@@ -119,13 +119,13 @@ impl Rpc {
     }
 
     fn take_idle(&self) -> Option<TcpStream> {
-        let mut idle = self.idle.lock().unwrap();
+        let mut idle = self.idle.lock();
         idle.retain(|(_, at)| at.elapsed() < IDLE_MAX_AGE);
         idle.pop().map(|(s, _)| s)
     }
 
     fn put_idle(&self, s: TcpStream) {
-        let mut idle = self.idle.lock().unwrap();
+        let mut idle = self.idle.lock();
         if idle.len() < MAX_IDLE {
             idle.push((s, Instant::now()));
         }

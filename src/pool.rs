@@ -17,7 +17,8 @@ use std::io::Write;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use parking_lot::{Mutex, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
 
@@ -416,7 +417,9 @@ fn prev_of(t: &Value) -> String {
 /// (that block waits for the node's own template, whose mintime knows).
 pub fn empty_template(hdr: &Value, version: u32, now: f64, chain: &str) -> Option<Value> {
     let height = hdr["height"].as_u64()? + 1;
-    if height % 2016 == 0 || height % 2016 == 2015 {
+    // regtest's period is 2016 blocks on Bitcoin Core 32.1 but 144 on BIP-54 builds (Core PR #35793): skip both edges
+    let periods: &[u64] = if chain == "regtest" { &[2016, 144] } else { &[2016] };
+    if periods.iter().any(|p| height % p == 0 || height % p == p - 1) {
         return None;
     }
     let mintime = hdr["mediantime"].as_u64()? + 1;
@@ -543,11 +546,11 @@ impl Pool {
     }
 
     pub fn job(&self, id: &str) -> Option<Arc<Job>> {
-        self.jobs.read().unwrap().iter().find(|j| j.id == id).cloned()
+        self.jobs.read().iter().find(|j| j.id == id).cloned()
     }
 
     pub fn current(&self) -> Option<Arc<Job>> {
-        self.current.read().unwrap().clone()
+        self.current.read().clone()
     }
 
     fn is_current(&self, job: &Arc<Job>) -> bool {
@@ -555,15 +558,15 @@ impl Pool {
     }
 
     pub fn tip(&self) -> String {
-        self.tip.read().unwrap().clone()
+        self.tip.read().clone()
     }
 
     pub fn worker_count(&self) -> usize {
-        self.workers.lock().unwrap().len()
+        self.workers.lock().len()
     }
 
     fn setting(&self, k: &str) -> Option<Value> {
-        self.state.lock().unwrap()["settings"].get(k).cloned()
+        self.state.lock()["settings"].get(k).cloned()
     }
 
     pub fn refresh_s(&self) -> f64 {
@@ -589,20 +592,20 @@ impl Pool {
 
     /// Every miner pays the payout address: the switch is on and an address is set.
     pub fn pays_default(&self) -> bool {
-        self.force_default() && self.default.read().unwrap().1.is_some()
+        self.force_default() && self.default.read().1.is_some()
     }
 
     pub fn default_address(&self) -> String {
-        self.default.read().unwrap().0.clone()
+        self.default.read().0.clone()
     }
 
     /// User settings for this miner name: {"diff": fixed} or {"share_seconds": target}, else {}.
     pub fn override_for(&self, name: &str) -> Value {
-        self.state.lock().unwrap()["overrides"].get(name).cloned().unwrap_or(json!({}))
+        self.state.lock()["overrides"].get(name).cloned().unwrap_or(json!({}))
     }
 
     pub fn remembered_diff(&self, name: &str) -> Option<f64> {
-        let st = self.state.lock().unwrap();
+        let st = self.state.lock();
         let e = st["last_diff"].get(name)?;
         let (d, at) = (e.get(0)?.as_f64()?, e.get(1)?.as_f64()?);
         (now_f() - at < 7.0 * 86400.0).then_some(d)
@@ -610,7 +613,7 @@ impl Pool {
 
     /// Count a new connection; false if this address or the pool is full.
     pub fn conn_open(&self, ip: IpAddr) -> bool {
-        let mut c = self.conns.lock().unwrap();
+        let mut c = self.conns.lock();
         let total: usize = c.values().sum();
         let n = c.entry(ip).or_insert(0);
         if *n >= self.cfg.max_conns_per_ip || total >= MAX_CONNS {
@@ -624,7 +627,7 @@ impl Pool {
     }
 
     pub fn conn_close(&self, ip: IpAddr) {
-        let mut c = self.conns.lock().unwrap();
+        let mut c = self.conns.lock();
         if let Some(n) = c.get_mut(&ip) {
             *n -= 1;
             if *n == 0 {
@@ -651,7 +654,7 @@ impl Pool {
         if !address_plausible(address) {
             return Lookup::Invalid;
         }
-        if let Some(v) = self.spk_cache.lock().unwrap().0.get(address) {
+        if let Some(v) = self.spk_cache.lock().0.get(address) {
             return known(v.clone());
         }
         let Ok(r) = self.rpc.call("validateaddress", json!([address])).await else { return Lookup::NoAnswer };
@@ -660,7 +663,7 @@ impl Pool {
         } else {
             None
         };
-        let mut c = self.spk_cache.lock().unwrap();
+        let mut c = self.spk_cache.lock();
         if c.0.len() >= SPK_CACHE_MAX {
             if let Some(old) = c.1.pop_front() {
                 c.0.remove(&old);
@@ -685,7 +688,7 @@ impl Pool {
                 Lookup::Invalid => {}
             }
         }
-        let d = self.default.read().unwrap().clone();
+        let d = self.default.read().clone();
         match d.1 {
             Some(s) => Payout::To(d.0, s),
             None => Payout::NoAddress,
@@ -696,19 +699,19 @@ impl Pool {
 
     /// Make the job live: kept for share lookups, current, and the tip it builds on.
     fn install(&self, job: &Arc<Job>) {
-        let mut jobs = self.jobs.write().unwrap();
+        let mut jobs = self.jobs.write();
         jobs.push_back(job.clone());
         // a job two or more blocks back can never make a valid block or share
         jobs.retain(|j| j.height + 1 >= job.height);
         while jobs.len() > MAX_JOBS {
             jobs.pop_front();
         }
-        *self.current.write().unwrap() = Some(job.clone());
-        *self.tip.write().unwrap() = job.prev_hex.clone();
+        *self.current.write() = Some(job.clone());
+        *self.tip.write() = job.prev_hex.clone();
     }
 
     fn note_switch(&self, job: &Job, ms: u64, workers: usize, source: &str) {
-        let mut s = self.stats.lock().unwrap();
+        let mut s = self.stats.lock();
         let at = now_f();
         s.last_switch = json!({"height": job.height, "ms": ms, "at": at, "workers": workers});
         if workers > 0 {
@@ -723,7 +726,7 @@ impl Pool {
 
     /// The full template that followed a new block's empty job.
     fn note_filled(&self, job: &Job) {
-        let mut s = self.stats.lock().unwrap();
+        let mut s = self.stats.lock();
         if let Some(r) = s.recent_for(job.height) {
             if r["full_after_s"].is_null() {
                 r["full_after_s"] = json!(((now_f() - r["at"].as_f64().unwrap_or(0.0)) * 10.0).round() / 10.0);
@@ -788,7 +791,7 @@ impl Pool {
                     tpl = Some(self.fetch_template().await?);
                 }
                 let mut tpl = tpl.unwrap();
-                if tpl.get("_ipc").is_some() && self.policy.lock().unwrap().cfg["mode"] == "filter" {
+                if tpl.get("_ipc").is_some() && self.policy.lock().cfg["mode"] == "filter" {
                     tpl = self.rpc.call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}])).await?;
                 }
                 let prev = prev_of(&tpl);
@@ -819,7 +822,7 @@ impl Pool {
                 // template policy: in filter mode work out now what the job leaves out; the counting for watch
                 // rules waits until the miners have their work (below)
                 let (pcfg, fallback) = {
-                    let p = self.policy.lock().unwrap();
+                    let p = self.policy.lock();
                     (p.cfg.clone(), p.fallback_height)
                 };
                 let mode = pcfg["mode"].as_str().unwrap_or("off").to_string();
@@ -833,7 +836,7 @@ impl Pool {
                 }
                 let filtered = filtered_tpl.is_some();
                 let j = {
-                    let mut cache = self.tx_cache.lock().unwrap();
+                    let mut cache = self.tx_cache.lock();
                     let mut j = Job::new(&self.next_job_id(), filtered_tpl.as_ref().unwrap_or(&tpl),
                                          self.cfg.coinbase_tag.as_bytes(), &mut cache)?;
                     j.filtered = filtered;
@@ -880,7 +883,7 @@ impl Pool {
             }
             // the node fully checks every new block's work; routine refreshes less often
             let due = {
-                let mut s = self.stats.lock().unwrap();
+                let mut s = self.stats.lock();
                 let due = new_block || filled || u.check || now_f() - s.last_proposal >= check_every_s(&s);
                 if due {
                     s.last_proposal = now_f();
@@ -899,7 +902,7 @@ impl Pool {
     /// IPC's data) the first or last block of a difficulty period.
     async fn send_empty(&self, st: &mut TplState, prev: &str, source: &str) -> Result<Option<Arc<Job>>> {
         let Some(cur) = self.current() else { return Ok(None) };
-        let chain = self.chain.read().unwrap().clone().unwrap_or_default();
+        let chain = self.chain.read().clone().unwrap_or_default();
         // mainnet only (test networks make blocks every few seconds); SOLO45_TEST_EMPTY_ANY_CHAIN=1 lets the tests in
         if chain != "main" && std::env::var("SOLO45_TEST_EMPTY_ANY_CHAIN").as_deref() != Ok("1") {
             return Ok(None);
@@ -912,7 +915,7 @@ impl Pool {
         if let Some(ipc) = self.ipc.get().filter(|i| i.up.load(Ordering::Relaxed)) {
             let deadline = Instant::now() + Duration::from_millis(30);
             loop {
-                let t = ipc.tip.lock().unwrap().clone();
+                let t = ipc.tip.lock().clone();
                 if let Some(t) = t.filter(|t| t.prev_hex == prev) {
                     from_ipc = Some(t);
                     break;
@@ -936,7 +939,7 @@ impl Pool {
             }
         };
         let mut j = {
-            let mut cache = self.tx_cache.lock().unwrap();
+            let mut cache = self.tx_cache.lock();
             Job::new(&self.next_job_id(), &tpl, self.cfg.coinbase_tag.as_bytes(), &mut cache)?
         };
         j.empty = true;
@@ -957,7 +960,7 @@ impl Pool {
 
     /// The node's check of the empty job, and the full template once the hold ends.
     fn after_empty(self: &Arc<Self>, job: Arc<Job>) {
-        self.stats.lock().unwrap().last_proposal = now_f();
+        self.stats.lock().last_proposal = now_f();
         tokio::spawn(self.clone().check_proposal(job.clone()));
         tokio::spawn(self.clone().fill_after_hold(job));
     }
@@ -1070,13 +1073,13 @@ impl Pool {
     /// The payout address every block; a miner's own address only the first time it shows up.
     fn proposal_script(&self) -> Vec<u8> {
         let current: Vec<Vec<u8>> = {
-            let w = self.workers.lock().unwrap();
+            let w = self.workers.lock();
             let mut seen = HashSet::new();
-            w.values().map(|h| h.info.lock().unwrap().spk.clone()).filter(|s| !s.is_empty() && seen.insert(s.clone())).collect()
+            w.values().map(|h| h.info.lock().spk.clone()).filter(|s| !s.is_empty() && seen.insert(s.clone())).collect()
         };
-        let default = self.default.read().unwrap().1.clone();
+        let default = self.default.read().1.clone();
         let fresh: Option<Vec<u8>> = {
-            let s = self.stats.lock().unwrap();
+            let s = self.stats.lock();
             current.iter().find(|spk| !s.proposal_checked.contains(*spk)).cloned()
         };
         match fresh {
@@ -1104,7 +1107,7 @@ impl Pool {
         let ms = t0.elapsed().as_millis() as u64;
         let ok = res.is_null();
         {
-            let mut s = self.stats.lock().unwrap();
+            let mut s = self.stats.lock();
             push_capped(&mut s.check_times, ms);
             s.proposal = json!({"ok": ok, "result": res, "height": job.height, "at": now_f(), "outputs": 1});
             // the block's row shows the check of its newest job (the full template once it is out)
@@ -1124,7 +1127,7 @@ impl Pool {
         if job.filtered {
             log!("ERROR", "the filtered template for block {} failed the block check; mining the node's own template \
                            for this block instead", job.height);
-            self.policy.lock().unwrap().fallback_height = Some(job.height);
+            self.policy.lock().fallback_height = Some(job.height);
             let me = self.clone();
             tokio::spawn(async move {
                 let _ = me.update_template(Upd { clean: true, check: true, ..Default::default() }).await;
@@ -1230,7 +1233,7 @@ impl Pool {
         let mut full = record.clone();
         full["hex"] = json!(block_hex);
         self.save_found(&full, true);
-        self.state.lock().unwrap()["blocks"].as_array_mut().map(|b| b.push(record));
+        self.state.lock()["blocks"].as_array_mut().map(|b| b.push(record));
         if let Err(e) = self.save_state() {
             log!("CRITICAL", "couldn't save the state after block {}: {}", hash, e);
         }
@@ -1321,7 +1324,7 @@ impl Pool {
             if now != last {
                 log!("INFO", "status page readers ({}): {}", self.cfg.web_readers.join(", "),
                      if now.is_empty() { "none found".to_string() } else { now.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ") });
-                *self.readers.write().unwrap() = now.clone();
+                *self.readers.write() = now.clone();
                 last = now;
             }
             tokio::time::sleep(Duration::from_secs(60)).await;
@@ -1406,7 +1409,7 @@ impl Pool {
         let Ok(text) = std::fs::read_to_string(self.history_path()) else { return };
         let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&text) else { return };
         let cutoff = now_f() as u64 - 86400;
-        let mut s = self.stats.lock().unwrap();
+        let mut s = self.stats.lock();
         for r in rows {
             if let (Some(t), Some(ths), Some(n)) = (r[0].as_u64(), r[1].as_f64(), r[2].as_u64()) {
                 if t >= cutoff {
@@ -1418,7 +1421,7 @@ impl Pool {
 
     fn save_history(&self) {
         let (body, wbody) = {
-            let s = self.stats.lock().unwrap();
+            let s = self.stats.lock();
             (json!(s.history.iter().map(|(t, h, n)| json!([t, (h * 1000.0).round() / 1000.0, n])).collect::<Vec<_>>()).to_string(),
              json!(s.worker_history.iter().map(|(k, q)| (k.clone(), json!(q.iter().map(|(t, h)| json!([t, (h * 10000.0).round() / 10000.0]))
                  .collect::<Vec<_>>()))).collect::<Map<String, Value>>()).to_string())
@@ -1440,7 +1443,7 @@ impl Pool {
         let Ok(text) = std::fs::read_to_string(self.worker_history_path()) else { return };
         let Ok(Value::Object(m)) = serde_json::from_str::<Value>(&text) else { return };
         let cutoff = now_f() as u64 - 86400;
-        let mut s = self.stats.lock().unwrap();
+        let mut s = self.stats.lock();
         for (name, rows) in m.into_iter().take(200) {
             let q: VecDeque<(u64, f64)> = rows.as_array().into_iter().flatten()
                 .filter_map(|r| Some((r[0].as_u64()?, r[1].as_f64()?))).filter(|x| x.0 >= cutoff).collect();
@@ -1452,7 +1455,7 @@ impl Pool {
 
     /// The 24 h chart: the pool's, or one miner's (`worker`) as [time, TH/s].
     pub fn history(&self, worker: Option<&str>) -> Value {
-        let s = self.stats.lock().unwrap();
+        let s = self.stats.lock();
         match worker {
             Some(w) => json!({"worker": w, "history": s.worker_history.get(w).map(|q| q.iter().map(|(t, h)| json!([t, h])).collect::<Vec<_>>()).unwrap_or_default()}),
             None => json!({"history": s.history.iter().map(|(t, h, n)| json!([t, h, n])).collect::<Vec<_>>()}),
@@ -1461,7 +1464,7 @@ impl Pool {
 
     pub fn share_accepted(&self, name: &str, credit: f64, share_diff: f64, now: f64, block: bool) {
         {
-            let mut s = self.stats.lock().unwrap();
+            let mut s = self.stats.lock();
             Self::log_share(&mut s, name, Some(credit), Some(share_diff), None, block);
             s.accepted += 1;
             s.shares.push_back((now, credit));
@@ -1475,7 +1478,7 @@ impl Pool {
                 s.window_best = (share_diff, name.to_string());
             }
         }
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock();
         st["accepted_total"] = json!(st["accepted_total"].as_u64().unwrap_or(0) + 1);
         if share_diff > st["best_ever"]["diff"].as_f64().unwrap_or(0.0) {
             st["best_ever"] = json!({"diff": share_diff, "worker": name, "at": now});
@@ -1487,7 +1490,7 @@ impl Pool {
     }
 
     pub fn share_rejected(&self, name: &str, reason: &str) {
-        let mut s = self.stats.lock().unwrap();
+        let mut s = self.stats.lock();
         *s.rejected.entry(reason.to_string()).or_insert(0) += 1;
         Self::log_share(&mut s, name, None, None, Some(reason), false);
     }
@@ -1565,14 +1568,14 @@ impl Pool {
     async fn retry_start_lookups(self: Arc<Self>) {
         loop {
             let (address, have) = {
-                let d = self.default.read().unwrap();
+                let d = self.default.read();
                 (d.0.clone(), d.1.is_some())
             };
             let mut pending = false;
             if !address.is_empty() && !have {
                 match self.lookup_script(&address).await {
                     Lookup::Script(s) => {
-                        let mut d = self.default.write().unwrap();
+                        let mut d = self.default.write();
                         if d.0 == address && d.1.is_none() {
                             d.1 = Some(s);
                             log!("INFO", "the node answered: the payout address is set");
@@ -1582,11 +1585,11 @@ impl Pool {
                     Lookup::Invalid => {}
                 }
             }
-            if self.chain.read().unwrap().is_none() {
+            if self.chain.read().is_none() {
                 match self.rpc.call_t("getblockchaininfo", json!([]), 10).await {
                     Ok(i) => {
                         if let Some(c) = i["chain"].as_str() {
-                            *self.chain.write().unwrap() = Some(c.to_string());
+                            *self.chain.write() = Some(c.to_string());
                             log!("INFO", "the node answered: chain {}", c);
                         }
                     }
@@ -1605,7 +1608,7 @@ impl Pool {
     /// A new block's IPC template is usually a few ms away, so this waits up to 500 ms for one before falling back.
     pub async fn fetch_template(&self) -> Result<Value> {
         if let Some(ipc) = self.ipc.get() {
-            let filter = self.policy.lock().unwrap().cfg["mode"] == "filter";
+            let filter = self.policy.lock().cfg["mode"] == "filter";
             let mut why = if filter { "the template policy filters (that needs each transaction's fee)" } else { "IPC isn't connected" };
             if !filter && ipc.up.load(Ordering::Relaxed) {
                 why = "the node didn't answer getbestblockhash";
@@ -1618,7 +1621,7 @@ impl Pool {
                         let ready = ipc.ready.notified();
                         tokio::pin!(ready);
                         ready.as_mut().enable();
-                        let t = ipc.latest.lock().unwrap().clone();
+                        let t = ipc.latest.lock().clone();
                         if let Some(t) = t.filter(|t| t.prev_hex == best) {
                             let mut tpl = t.tpl.clone();
                             let now = now_f() as u64;
@@ -1635,7 +1638,7 @@ impl Pool {
                     }
                 }
             }
-            *self.tpl_fallback.lock().unwrap() = Some((why, Instant::now()));
+            *self.tpl_fallback.lock() = Some((why, Instant::now()));
         }
         self.tpl_rpc.fetch_add(1, Ordering::Relaxed);
         self.rpc.call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}])).await
@@ -1712,15 +1715,15 @@ impl Pool {
                     let workers = self.worker_count();
                     // each miner's 5-minute hashrate (connections with the same name add up)
                     let mut per: HashMap<String, f64> = HashMap::new();
-                    for h in self.workers.lock().unwrap().values() {
-                        let i = h.info.lock().unwrap();
+                    for h in self.workers.lock().values() {
+                        let i = h.info.lock();
                         if i.name.is_empty() {
                             continue;
                         }
                         let since = (now - i.connected).max(60.0);
                         *per.entry(i.name.clone()).or_default() += hashrate(i.shares.iter(), 300f64.min(since), now) / 1e12;
                     }
-                    let mut s = self.stats.lock().unwrap();
+                    let mut s = self.stats.lock();
                     let th = hashrate(s.shares.iter(), 300f64.min((now - self.started).max(60.0)), now) / 1e12;
                     s.history.push_back((now as u64, th, workers));
                     while s.history.front().map_or(false, |x| x.0 + 86400 < now as u64) {
@@ -1754,13 +1757,13 @@ impl Pool {
 
     /// Keep each settled miner's automatic difficulty, so it starts there after a restart.
     fn remember_diffs(&self, now: f64) {
-        let settled: Vec<(String, f64)> = self.workers.lock().unwrap().values()
+        let settled: Vec<(String, f64)> = self.workers.lock().values()
             .map(|h| {
-                let i = h.info.lock().unwrap();
+                let i = h.info.lock();
                 (i.name.clone(), i.diff, now - i.connected > 180.0 && now - i.last_share < 60.0)
             })
             .filter(|x| x.2).map(|x| (x.0, x.1)).collect();
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock();
         for (name, diff) in settled {
             if st["overrides"].get(&name).and_then(|o| o.get("diff")).is_none() {
                 st["last_diff"][name] = json!([diff, now]);
@@ -1770,7 +1773,7 @@ impl Pool {
 
     fn log_stats(&self, now: f64) {
         let workers = self.worker_count();
-        let mut s = self.stats.lock().unwrap();
+        let mut s = self.stats.lock();
         let rejected_total: u64 = s.rejected.values().sum();
         let accepted = s.accepted - s.stats_mark.0;
         let rejected = rejected_total - s.stats_mark.1;
@@ -1785,8 +1788,8 @@ impl Pool {
     /// Save state.json (one save at a time, flushed to the disk before it replaces the old file), and every 10 minutes
     /// the same contents as state.json.bak, which load_state falls back on.
     pub fn save_state(&self) -> std::io::Result<()> {
-        let mut last_bak = self.save.lock().unwrap_or_else(|e| e.into_inner());
-        let body = self.state.lock().unwrap().to_string();
+        let mut last_bak = self.save.lock();
+        let body = self.state.lock().to_string();
         write_synced(&self.state_path, &body)?;
         if last_bak.map_or(true, |t| t.elapsed() >= Duration::from_secs(600)) {
             write_synced(&format!("{}.bak", self.state_path), &body)?;
@@ -1824,7 +1827,7 @@ impl Pool {
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
         if let Some(saved) = self.setting("default_address").and_then(|v| v.as_str().map(String::from)) {
-            self.default.write().unwrap().0 = saved; // set on the dashboard; wins over the environment
+            self.default.write().0 = saved; // set on the dashboard; wins over the environment
         }
         let address = self.default_address();
         let spk = if address.is_empty() { None } else { self.script_for(&address).await };
@@ -1832,14 +1835,14 @@ impl Pool {
             log!("WARNING", "no payout address set yet ({}): until one is, only miners with a Bitcoin address in \
                              their username can connect", if address.is_empty() { "none given" } else { "the node says it isn't valid" });
         }
-        self.default.write().unwrap().1 = spk;
-        *self.chain.write().unwrap() = self.rpc.call("getblockchaininfo", json!([])).await.ok()
+        self.default.write().1 = spk;
+        *self.chain.write() = self.rpc.call("getblockchaininfo", json!([])).await.ok()
             .and_then(|i| i["chain"].as_str().map(String::from)); // empty block first only once we know it's mainnet
         if !self.cfg.ipc_socket.is_empty() {
-            let chain = self.chain.read().unwrap().clone().unwrap_or_else(|| "main".to_string());
+            let chain = self.chain.read().clone().unwrap_or_else(|| "main".to_string());
             let ipc = crate::ipc::start(self.cfg.ipc_socket.clone().into(), chain);
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-            *ipc.tip_tx.lock().unwrap() = Some(tx);
+            *ipc.tip_tx.lock() = Some(tx);
             let _ = self.ipc.set(ipc.clone());
             let me = self.clone();
             tokio::spawn(async move {
@@ -1848,7 +1851,7 @@ impl Pool {
                 }
             });
             for _ in 0..30 {  // up to 3 s for the first IPC template, so the first job can use it
-                if ipc.latest.lock().unwrap().is_some() {
+                if ipc.latest.lock().is_some() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1878,7 +1881,7 @@ impl Pool {
 
     /// The IP addresses of the miners connected right now.
     pub fn worker_ips(&self) -> Vec<String> {
-        self.workers.lock().unwrap().values().map(|h| h.info.lock().unwrap().ip.clone()).collect()
+        self.workers.lock().values().map(|h| h.info.lock().ip.clone()).collect()
     }
 
     /// Every 5 s: is the node stuck on a block one peer won't send? Then drop that peer (pool.py's stall_guard_loop).
@@ -1914,7 +1917,7 @@ impl Pool {
             } else {
                 vec![]
             };
-            let (targets, note) = self.guard.lock().unwrap().check(blocks, headers, ibd, &peers, now_f(), limit);
+            let (targets, note) = self.guard.lock().check(blocks, headers, ibd, &peers, now_f(), limit);
             if let Some(n) = note {
                 log!("WARNING", "stall guard: {}", n);
             }
@@ -1928,8 +1931,8 @@ impl Pool {
                 }
             }
             if !targets.is_empty() {
-                let events = self.guard.lock().unwrap().events.clone();
-                self.state.lock().unwrap()["stall_events"] = json!(events);
+                let events = self.guard.lock().events.clone();
+                self.state.lock()["stall_events"] = json!(events);
                 let _ = self.save_state();
             }
         }
@@ -1960,9 +1963,9 @@ impl Pool {
         let job = self.current();
         let (s5, s1h) = (300f64.min(up.max(60.0)), 3600f64.min(up.max(60.0)));
         let workers: Vec<Value> = {
-            let w = self.workers.lock().unwrap();
+            let w = self.workers.lock();
             let mut v: Vec<Value> = w.values().map(|h| {
-                let i = h.info.lock().unwrap();
+                let i = h.info.lock();
                 let since = (now - i.connected).max(60.0);
                 json!({
                     "name": i.name, "ip": i.ip, "agent": i.agent, "address": i.address, "diff": i.diff,
@@ -1976,12 +1979,12 @@ impl Pool {
             v
         };
         let mut workers = workers;
-        let miner_best = self.state.lock().unwrap()["miner_best"].clone();
+        let miner_best = self.state.lock()["miner_best"].clone();
         for w in workers.iter_mut() {
             w["best_ever"] = miner_best[w["name"].as_str().unwrap_or("")]["diff"].clone();
         }
         {
-            let dev = self.devices.read().unwrap();
+            let dev = self.devices.read();
             let mut per_ip: HashMap<String, usize> = HashMap::new();
             for w in workers.iter() {
                 *per_ip.entry(w["ip"].as_str().unwrap_or("").to_string()).or_default() += 1;
@@ -1993,12 +1996,12 @@ impl Pool {
                 w["device"] = if per_ip.get(&ip) == Some(&1) { dev.get(&ip).cloned().unwrap_or(Value::Null) } else { Value::Null };
             }
         }
-        let s = self.stats.lock().unwrap();
-        let st = self.state.lock().unwrap();
+        let s = self.stats.lock();
+        let st = self.state.lock();
         let settings = st["settings"].clone();
         let get_f = |k: &str, d: f64| settings.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
         let stall_events: Vec<Value> = {
-            let g = self.guard.lock().unwrap();
+            let g = self.guard.lock();
             g.events[g.events.len().saturating_sub(10)..].to_vec()
         };
         let stall_s = settings.get("stall_guard_s").and_then(|v| v.as_f64()).unwrap_or(self.cfg.stall_guard_s);
@@ -2032,7 +2035,7 @@ impl Pool {
                 "force_default_address": settings.get("force_default_address").and_then(|v| v.as_bool()).unwrap_or(self.cfg.force_default_address),
                 "empty_first": settings.get("empty_first").and_then(|v| v.as_bool()).unwrap_or(self.cfg.empty_first),
                 "empty_hold_s": get_f("empty_hold_s", self.cfg.empty_hold_s).clamp(0.0, 40.0),
-                "needs_setup": self.default.read().unwrap().1.is_none(),
+                "needs_setup": self.default.read().1.is_none(),
                 "tag": self.cfg.coinbase_tag,
                 "stratum_port": self.cfg.stratum_port,
                 "template_refresh_s": get_f("template_refresh_s", self.cfg.template_refresh_s),
@@ -2044,7 +2047,7 @@ impl Pool {
                     let mut s = i.status();
                     s["used"] = json!(self.tpl_ipc.load(Ordering::Relaxed));
                     s["rpc_used"] = json!(self.tpl_rpc.load(Ordering::Relaxed));
-                    s["fallback"] = json!(self.tpl_fallback.lock().unwrap().as_ref()
+                    s["fallback"] = json!(self.tpl_fallback.lock().as_ref()
                         .map(|(r, at)| json!({"reason": r, "age_s": at.elapsed().as_secs_f64()})));
                     s
                 }),
@@ -2055,13 +2058,13 @@ impl Pool {
     }
 
     pub fn shares_since(&self, since: u64) -> Value {
-        let s = self.stats.lock().unwrap();
+        let s = self.stats.lock();
         json!({"shares": s.share_log.iter().filter(|x| x["seq"].as_u64().unwrap_or(0) > since).collect::<Vec<_>>()})
     }
 
     pub fn export_settings(&self) -> Value {
-        let pcfg = self.policy.lock().unwrap().cfg.clone();
-        let st = self.state.lock().unwrap();
+        let pcfg = self.policy.lock().cfg.clone();
+        let st = self.state.lock();
         json!({"settings": st["settings"], "overrides": st["overrides"], "policy": pcfg, "last_diff": st["last_diff"]})
     }
 
@@ -2092,7 +2095,7 @@ impl Pool {
             (None, None) => json!({}), // back to automatic
         };
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock();
             if ov.as_object().map_or(true, |o| o.is_empty()) {
                 st["overrides"].as_object_mut().map(|o| o.remove(&name));
             } else {
@@ -2100,9 +2103,9 @@ impl Pool {
             }
         }
         let _ = self.save_state();
-        for h in self.workers.lock().unwrap().values() {
+        for h in self.workers.lock().values() {
             let (same, diff) = {
-                let i = h.info.lock().unwrap();
+                let i = h.info.lock();
                 (i.name == name, i.diff)
             };
             if same {
@@ -2151,7 +2154,7 @@ impl Pool {
         }
         let repay = data.get("force_default_address").and_then(|v| v.as_bool()).map_or(false, |f| f != self.force_default());
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock();
             for k in keys {
                 if let Some(v) = data.get(k) {
                     st["settings"][k] = v.clone();
@@ -2170,7 +2173,7 @@ impl Pool {
 
     /// Keep what the policy did to this template (the latest per block), and log it (pool.py's record_policy).
     fn record_policy(&self, r: policy::Report, mode: &str, filtered: bool) {
-        let mut p = self.policy.lock().unwrap();
+        let mut p = self.policy.lock();
         if let Some(last) = p.heights.back().cloned() {
             if r.height > last["height"].as_u64().unwrap_or(0) && last["saved"] != true {
                 let mut last = last;
@@ -2209,20 +2212,20 @@ impl Pool {
     }
 
     pub fn policy_view(&self) -> Value {
-        self.policy.lock().unwrap().view()
+        self.policy.lock().view()
     }
 
     /// A policy change from the dashboard; the next job uses it right away.
     pub async fn set_policy(self: &Arc<Self>, data: &Value) -> (u16, Value) {
         let cfg = {
-            let cur = self.policy.lock().unwrap().cfg.clone();
+            let cur = self.policy.lock().cfg.clone();
             match policy::check_config(data, &cur) {
                 Ok(c) => c,
                 Err(e) => return (400, json!({"error": e})),
             }
         };
-        self.policy.lock().unwrap().cfg = cfg.clone();
-        self.state.lock().unwrap()["policy"] = cfg.clone();
+        self.policy.lock().cfg = cfg.clone();
+        self.state.lock()["policy"] = cfg.clone();
         let _ = self.save_state();
         let states: Vec<(String, &str)> = cfg["rules"].as_object().into_iter().flatten()
             .map(|(k, v)| (k.clone(), policy::rule_state(v))).collect();
@@ -2286,7 +2289,7 @@ impl Pool {
         }
         let mut kept = 0;
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock();
             for (name, v) in data["last_diff"].as_object().into_iter().flatten() {
                 let (Some(diff), Some(at)) = (v[0].as_f64(), v[1].as_f64()) else { continue };
                 if (self.cfg.min_diff..=MAX_DIFF).contains(&diff) {
@@ -2307,13 +2310,13 @@ impl Pool {
 
     /// Point connected miners at the address they should pay now; they get it with a fresh job.
     async fn repay_workers(self: &Arc<Self>) {
-        let list: Vec<(Arc<Mutex<WorkerInfo>>, String)> = self.workers.lock().unwrap().values()
-            .map(|h| (h.info.clone(), h.info.lock().unwrap().user.clone())).collect();
+        let list: Vec<(Arc<Mutex<WorkerInfo>>, String)> = self.workers.lock().values()
+            .map(|h| (h.info.clone(), h.info.lock().user.clone())).collect();
         let mut changed = 0;
         for (info, user) in list {
             // a miner whose own address the node can't check right now keeps what it pays
             if let Payout::To(address, spk) = self.payout_for(&user).await {
-                let mut i = info.lock().unwrap();
+                let mut i = info.lock();
                 if spk != i.spk {
                     i.address = address;
                     i.spk = spk;
@@ -2337,12 +2340,12 @@ impl Pool {
         let Some(spk) = spk else {
             return (400, json!({"error": "your node says that isn't a valid Bitcoin address"}));
         };
-        let old = std::mem::replace(&mut *self.default.write().unwrap(), (address.clone(), Some(spk.clone()))).0;
-        self.state.lock().unwrap()["settings"]["default_address"] = json!(address);
+        let old = std::mem::replace(&mut *self.default.write(), (address.clone(), Some(spk.clone()))).0;
+        self.state.lock()["settings"]["default_address"] = json!(address);
         let _ = self.save_state();
         let all = self.pays_default();
-        for h in self.workers.lock().unwrap().values() {
-            let mut i = h.info.lock().unwrap();
+        for h in self.workers.lock().values() {
+            let mut i = h.info.lock();
             if i.address == old || all {
                 i.address = address.clone();
                 i.spk = spk.clone();
@@ -2399,6 +2402,12 @@ mod tests {
         for h in [2016u64 * 485 - 3, 2016 * 485] {
             let hdr4 = json!({"height": h, "hash": "00", "bits": "17023a04", "mediantime": 1});
             assert!(empty_template(&hdr4, 0x20000000, 0.0, "main").is_some(), "block {}", h + 1);
+        }
+        // regtest: also the edges of a 144-block period (BIP-54 builds); mainnet ignores those
+        for (h, ok) in [(285u64, true), (286, false), (287, false), (288, true), (2016 * 2 - 2, false)] {
+            let hdr5 = json!({"height": h, "hash": "00", "bits": "207fffff", "mediantime": 1});
+            assert_eq!(empty_template(&hdr5, 0x20000000, 0.0, "regtest").is_some(), ok, "regtest block {}", h + 1);
+            assert!(empty_template(&hdr5, 0x20000000, 0.0, "main").is_some() || h == 2016 * 2 - 2, "main block {}", h + 1);
         }
     }
 

@@ -9,7 +9,8 @@ use crate::util::{fmt_diff, g3, hash_diff, hash_meets, now_f, sha256d, sig3};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::OwnedWriteHalf;
@@ -45,6 +46,9 @@ struct Worker {
     ctl_tx: mpsc::UnboundedSender<Ctl>,
     ip: String,
     en1: [u8; 4],
+    /// the version-rolling mask agreed in mining.configure (BIP-320's 1fffe000 until then)
+    vmask: u32,
+    vmask_warned: bool,
     diff: f64,
     remembered: bool,
     switches_at_once: bool,
@@ -80,6 +84,8 @@ pub async fn serve(pool: Arc<Pool>, stream: TcpStream, peer: SocketAddr) {
         info: Arc::new(Mutex::new(WorkerInfo::new(&ip, now))),
         ctl_tx,
         en1: pool.next_en1(),
+        vmask: VERSION_MASK,
+        vmask_warned: false,
         diff: pool.cfg.start_diff,
         pool: pool.clone(),
         ip,
@@ -170,7 +176,7 @@ pub async fn serve(pool: Arc<Pool>, stream: TcpStream, peer: SocketAddr) {
             }
         }
     }
-    pool.workers.lock().unwrap().remove(&wk.id);
+    pool.workers.lock().remove(&wk.id);
     pool.conn_close(peer.ip());
     log!("INFO", "disconnected {} {}", wk.ip, wk.name);
 }
@@ -191,7 +197,7 @@ impl Worker {
 
     /// The (script, address) this miner pays right now.
     fn payout(&self) -> (Vec<u8>, String) {
-        let i = self.info.lock().unwrap();
+        let i = self.info.lock();
         (i.spk.clone(), i.address.clone())
     }
 
@@ -232,7 +238,7 @@ impl Worker {
         match method {
             "mining.subscribe" => {
                 self.agent = p.get(0).and_then(|a| a.as_str()).unwrap_or("").chars().take(60).collect();
-                self.info.lock().unwrap().agent = self.agent.clone();
+                self.info.lock().agent = self.agent.clone();
                 let sid = hex::encode(self.en1);
                 Ok((json!([[["mining.set_difficulty", sid], ["mining.notify", sid]], sid, EN2_SIZE]), After::None))
             }
@@ -246,7 +252,8 @@ impl Worker {
                         let asked = opts.get("version-rolling.mask").and_then(|m| m.as_str()).unwrap_or("ffffffff");
                         let asked = u32::from_str_radix(asked, 16).map_err(|_| bad())?;
                         result.insert("version-rolling".into(), json!(true));
-                        result.insert("version-rolling.mask".into(), json!(format!("{:08x}", VERSION_MASK & asked)));
+                        self.vmask = VERSION_MASK & asked;
+                        result.insert("version-rolling.mask".into(), json!(format!("{:08x}", self.vmask)));
                     } else {
                         result.insert(ext, json!(false));
                     }
@@ -320,7 +327,7 @@ impl Worker {
             self.set_diff(d);
         }
         {
-            let mut i = self.info.lock().unwrap();
+            let mut i = self.info.lock();
             i.user = user;
             i.name = self.name.clone();
             i.address = address.clone();
@@ -328,7 +335,7 @@ impl Worker {
             i.diff = self.diff;
         }
         self.authorized = true;
-        self.pool.workers.lock().unwrap()
+        self.pool.workers.lock()
             .insert(self.id, WorkerHandle { info: self.info.clone(), ctl: self.ctl_tx.clone() });
         log!("INFO", "authorized {} {} ({}) pays {}", self.ip, self.name, self.agent, address);
         Ok((json!(true), After::FirstJob))
@@ -336,7 +343,7 @@ impl Worker {
 
     fn set_diff(&mut self, d: f64) {
         self.diff = d.max(self.pool.cfg.min_diff).min(MAX_DIFF);
-        self.info.lock().unwrap().diff = self.diff;
+        self.info.lock().diff = self.diff;
         self.vd_start = now_f();
         self.vd_count = 0;
         self.vd_work = 0.0;
@@ -346,7 +353,7 @@ impl Worker {
     /// A share that fails a check: counted, logged, and the miner gets the error.
     fn reject(&self, reason: &'static str, code: i64, msg: &'static str) -> StratumError {
         log!("WARNING", "share rejected from {} ({}): {}", self.name, self.ip, reason);
-        *self.info.lock().unwrap().rejected.entry(reason.to_string()).or_insert(0) += 1;
+        *self.info.lock().rejected.entry(reason.to_string()).or_insert(0) += 1;
         self.pool.share_rejected(&self.name, reason);
         err(code, msg)
     }
@@ -381,13 +388,22 @@ impl Worker {
         let version = match vbits {
             None => job.version,
             Some(v) if v & !(VERSION_MASK as u64) != 0 => return Err(self.reject("bad-version", 20, "Invalid version bits")),
-            Some(v) => (job.version & !VERSION_MASK) | v as u32,
+            Some(v) => {
+                if v as u32 & !self.vmask != 0 && !self.vmask_warned {
+                    // still inside BIP-320's bits, so the block would be valid: accept (a reject could lose a block)
+                    // and tell the owner once per connection
+                    self.vmask_warned = true;
+                    log!("WARNING", "{} {} rolls version bits {:08x} outside the mask it agreed to ({:08x}); shares still accepted",
+                         self.ip, self.name, v, self.vmask);
+                }
+                (job.version & !VERSION_MASK) | v as u32
+            }
         };
         if !((job.mintime as f64) <= ntime as f64 && ntime as f64 <= now_f() + 7000.0) {
             return Err(self.reject("ntime", 20, "ntime out of range"));
         }
         let key = (self.en1, en2, ntime, nonce, version);
-        if job.seen.lock().unwrap().contains(&key) {
+        if job.seen.lock().contains(&key) {
             return Err(self.reject("duplicate", 22, "Duplicate share"));
         }
         // the payout this job went out with (see Sent), not the miner's current one
@@ -404,7 +420,7 @@ impl Worker {
         let share_diff = hash_diff(&h);
         let is_block = hash_meets(&h, &job.target);
         if is_block {
-            job.seen.lock().unwrap().insert(key); // before the submission, so a resend counts as a duplicate
+            job.seen.lock().insert(key); // before the submission, so a resend counts as a duplicate
             let pool = self.pool.clone();
             tokio::spawn(pool.found_block(self.name.clone(), self.ip.clone(), address, job.clone(), header, coinbase, share_diff));
         }
@@ -413,7 +429,7 @@ impl Worker {
             // (a block is always credited: on a test chain the network target can be easier than the share target)
             return Err(self.reject("low-diff", 23, "Low difficulty share"));
         }
-        job.seen.lock().unwrap().insert(key); // only shares that pass the difficulty check
+        job.seen.lock().insert(key); // only shares that pass the difficulty check
         if job.prev_hex != self.pool.tip() && !is_block {
             return Err(self.reject("stale", 21, "Stale share")); // work on a block someone else just found
         }
@@ -422,7 +438,7 @@ impl Worker {
         self.vd_count += 1;
         self.vd_work += credit;
         {
-            let mut i = self.info.lock().unwrap();
+            let mut i = self.info.lock();
             i.accepted += 1;
             i.last_share = now;
             i.last_height = Some(job.height);
@@ -482,7 +498,7 @@ impl Worker {
         }
         self.vd_pending = None;
         self.diff = ideal;
-        self.info.lock().unwrap().diff = ideal;
+        self.info.lock().diff = ideal;
         Some(ideal)
     }
 }

@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use stratum_core::parsers_sv2::TemplateDistributionOwned;
 use stratum_core::template_distribution_sv2::{CoinbaseOutputConstraintsOwned, RequestTransactionDataOwned};
@@ -76,10 +77,10 @@ impl Ipc {
             "up": self.up.load(Ordering::Relaxed),
             "templates": self.templates.load(Ordering::Relaxed),
             "reconnects": self.reconnects.load(Ordering::Relaxed),
-            "error": self.last_error.lock().unwrap().clone(),
-            "age_s": self.latest.lock().unwrap().as_ref().map(|t| t.at.elapsed().as_secs_f64()),
+            "error": self.last_error.lock().clone(),
+            "age_s": self.latest.lock().as_ref().map(|t| t.at.elapsed().as_secs_f64()),
             "skipped": self.skipped.load(Ordering::Relaxed),
-            "last_skip": self.last_skip.lock().unwrap().as_ref()
+            "last_skip": self.last_skip.lock().as_ref()
                 .map(|(r, at)| json!({"reason": r, "age_s": at.elapsed().as_secs_f64()})),
         })
     }
@@ -89,8 +90,8 @@ impl Ipc {
     /// every template doesn't flood it. The pool keeps mining on the last good template or getblocktemplate.
     pub fn skip(&self, template_id: u64, reason: &str) {
         self.skipped.fetch_add(1, Ordering::Relaxed);
-        *self.last_skip.lock().unwrap() = Some((reason.to_string(), Instant::now()));
-        let mut logged = self.skip_logged.lock().unwrap();
+        *self.last_skip.lock() = Some((reason.to_string(), Instant::now()));
+        let mut logged = self.skip_logged.lock();
         let quiet = logged.as_ref().map_or(false, |(r, at)| {
             at.elapsed() < Duration::from_secs(10) || (r == reason && at.elapsed() < Duration::from_secs(600))
         });
@@ -124,7 +125,7 @@ pub fn start(sock: PathBuf, chain: String) -> Arc<Ipc> {
             let r = local.block_on(&rt, session(me.clone(), sock.clone(), &chain));
             me.up.store(false, Ordering::Relaxed);
             if let Err(e) = r {
-                let was = me.last_error.lock().unwrap().replace(e.clone());
+                let was = me.last_error.lock().replace(e.clone());
                 if was.as_deref() != Some(e.as_str()) {
                     crate::log!("WARNING", "IPC: {} (templates come from getblocktemplate; trying again every 15 s)", e);
                 }
@@ -154,7 +155,7 @@ async fn session(ipc: Arc<Ipc>, sock: PathBuf, chain: &str) -> Result<(), String
         coinbase_output_max_additional_sigops: 4,
     })).await.map_err(|_| "IPC session closed at once".to_string())?;
     ipc.up.store(true, Ordering::Relaxed);
-    *ipc.last_error.lock().unwrap() = None;
+    *ipc.last_error.lock() = None;
     crate::log!("INFO", "IPC: connected to Bitcoin Core at {} (templates over the IPC mining interface)", sock.display());
     let mut pending: HashMap<u64, Pending> = HashMap::new();
     let mut futures: HashMap<u64, Pending> = HashMap::new(); // future templates wait for their SetNewPrevHash
@@ -194,7 +195,7 @@ async fn session(ipc: Arc<Ipc>, sock: PathBuf, chain: &str) -> Result<(), String
                 pending.clear();
                 let fut = futures.remove(&s.template_id);
                 // the new block's height (from its pre-built template), bits and earliest time: an empty job's header
-                *ipc.tip.lock().unwrap() = fut.as_ref().map(|p| IpcTip {
+                *ipc.tip.lock() = fut.as_ref().map(|p| IpcTip {
                     prev_hex: hex.clone(), height: p.height, bits: s.n_bits, ntime: s.ntime_start, version: p.version });
                 if let Some(p) = fut {
                     pending.insert(s.template_id, p);
@@ -202,7 +203,7 @@ async fn session(ipc: Arc<Ipc>, sock: PathBuf, chain: &str) -> Result<(), String
                         RequestTransactionDataOwned { template_id: s.template_id })).await;
                 }
                 futures.clear();
-                if let Some(tx) = ipc.tip_tx.lock().unwrap().as_ref() {
+                if let Some(tx) = ipc.tip_tx.lock().as_ref() {
                     let _ = tx.send(hex);
                 }
             }
@@ -217,7 +218,7 @@ async fn session(ipc: Arc<Ipc>, sock: PathBuf, chain: &str) -> Result<(), String
                 let txs: Vec<Vec<u8>> = d.transaction_list.into_inner().into_iter().map(|t| t.as_ref().to_vec()).collect();
                 match to_gbt(&p, &prev_hex, bits, ntime, &txs, chain) {
                     Ok(tpl) => {
-                        *ipc.latest.lock().unwrap() = Some(Arc::new(IpcTemplate { tpl, prev_hex, at: Instant::now() }));
+                        *ipc.latest.lock() = Some(Arc::new(IpcTemplate { tpl, prev_hex, at: Instant::now() }));
                         ipc.templates.fetch_add(1, Ordering::Relaxed);
                         ipc.ready.notify_waiters();
                     }

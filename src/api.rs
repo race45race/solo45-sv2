@@ -105,7 +105,7 @@ fn web_change_ok(peer: IpAddr, secret: &str, token: &str) -> bool {
 /// changes through the Umbrel login. Never pool settings, the payout address, the policy, backups or restores.
 fn is_reader(pool: &Pool, ip: IpAddr) -> bool {
     let Some(ip) = v4(ip) else { return false };
-    pool.readers.read().unwrap().iter().any(|r| *r == ip)
+    pool.readers.read().iter().any(|r| *r == ip)
 }
 
 fn v4(ip: IpAddr) -> Option<Ipv4Addr> {

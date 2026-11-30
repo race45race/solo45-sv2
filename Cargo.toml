@@ -1,6 +1,6 @@
 [package]
 name = "solo45-core"
-version = "0.0.39"
+version = "0.0.42"
 edition = "2021"
 rust-version = "1.88"  # the IPC crates need 1.88 or newer (the Docker build uses 1.100)
 description = "Solo45 Core: a fast solo Bitcoin mining pool in Rust (Stratum V1)"
@@ -20,6 +20,7 @@ bitcoin_core_sv2 = "=0.7.0"
 stratum-core = { version = "=0.7.0", default-features = false }
 async-channel = "1.5"
 tokio-util = "0.7"
+parking_lot = "0.12"  # locks that never poison: a panic while one is held no longer makes every later use panic
 socket2 = "0.6"  # TCP keepalive on the ZMQ block-signal connection (already in the tree through tokio)
 
 [profile.release]

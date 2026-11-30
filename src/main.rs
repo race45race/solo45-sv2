@@ -171,6 +171,7 @@ fn policy_dump(tpl_path: &str, cfg_path: &str) -> Result<()> {
 
 fn job_dump(path: &str, tag: &str, spk_hex: &str) -> Result<()> {
     let tpl: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let tag = util::cap_tag(tag); // at most util::MAX_TAG bytes, like the pool's own tag
     let j = job::Job::new("1", &tpl, tag.as_bytes(), &mut job::TxCache::new())?;
     let spk = hex::decode(spk_hex)?;
     let cb2 = j.coinb2(&spk);

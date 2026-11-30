@@ -257,7 +257,7 @@ pub async fn poll_loop(pool: Arc<Pool>) {
         }
         // one missed reading keeps the last one for up to 90 s instead of blanking the row
         {
-            let old = pool.devices.read().unwrap();
+            let old = pool.devices.read();
             for ip in &ips {
                 if let Some(o) = old.get(ip) {
                     if !found.contains_key(ip) && now - o["at"].as_f64().unwrap_or(0.0) < 90.0 {
@@ -267,7 +267,7 @@ pub async fn poll_loop(pool: Arc<Pool>) {
             }
         }
         kinds.retain(|ip, _| ips.contains(ip));
-        *pool.devices.write().unwrap() = found;
+        *pool.devices.write() = found;
         tokio::time::sleep(Duration::from_secs(POLL_S)).await;
     }
 }

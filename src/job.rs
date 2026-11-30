@@ -5,7 +5,8 @@ use crate::util::{bip34_push, bits_to_target, merkle_branch, push, sha256d, stra
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 /// Raw transactions by wtxid, shared by the jobs (pool.py's tx_cache): a transaction that stays in the mempool
 /// is decoded once and held once, however many jobs include it.
@@ -135,7 +136,7 @@ impl Job {
 
     /// Second coinbase half paying `spk` (cached per payout script, like pool.py).
     pub fn coinb2(&self, spk: &[u8]) -> Vec<u8> {
-        if let Some(c) = self.coinb2_cache.lock().unwrap().get(spk) {
+        if let Some(c) = self.coinb2_cache.lock().get(spk) {
             return c.clone();
         }
         let mut outs: Vec<Vec<u8>> = Vec::new();
@@ -158,7 +159,7 @@ impl Job {
             c.extend(o);
         }
         c.extend_from_slice(&(self.height.saturating_sub(1) as u32).to_le_bytes());
-        self.coinb2_cache.lock().unwrap().insert(spk.to_vec(), c.clone());
+        self.coinb2_cache.lock().insert(spk.to_vec(), c.clone());
         c
     }
 

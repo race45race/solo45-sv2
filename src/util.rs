@@ -290,17 +290,17 @@ struct LogFile {
     size: u64,
 }
 
-static LOG: std::sync::Mutex<Option<LogFile>> = std::sync::Mutex::new(None);
+static LOG: parking_lot::Mutex<Option<LogFile>> = parking_lot::Mutex::new(None);
 const LOG_MAX: u64 = 20 << 20;
 
 pub fn log_to_file(path: &str) {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    *LOG.lock().unwrap() = Some(LogFile { path: path.to_string(), file: None, size });
+    *LOG.lock() = Some(LogFile { path: path.to_string(), file: None, size });
 }
 
 pub fn log_line(line: &str) {
     use std::io::Write;
-    let mut g = LOG.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = LOG.lock();
     // every line goes to stdout too (under the lock, so lines stay in order); a closed stdout is ignored, never fatal
     let _ = writeln!(std::io::stdout(), "{}", line);
     let Some(l) = g.as_mut() else { return };

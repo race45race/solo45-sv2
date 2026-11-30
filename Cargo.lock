@@ -1144,13 +1144,14 @@ dependencies = [
 
 [[package]]
 name = "solo45-core"
-version = "0.0.39"
+version = "0.0.42"
 dependencies = [
  "anyhow",
  "async-channel",
  "base64",
  "bitcoin_core_sv2",
  "hex",
+ "parking_lot",
  "serde_json",
  "sha2",
  "socket2",
