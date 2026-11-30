@@ -25,7 +25,9 @@ impl ZmqSub {
         // Bitcoin Core's publisher sends nothing between blocks (ZMTP 3.0 has no heartbeat), so a connection that
         // died without closing (the node's container gone) would wait forever: TCP keepalive finds it within
         // about 2.5 minutes, recv() fails and the pool reconnects (meanwhile the 2 s poll still sees new blocks).
-        let ka = socket2::TcpKeepalive::new().with_time(KEEPALIVE_IDLE).with_interval(KEEPALIVE_EVERY);
+        let ka = socket2::TcpKeepalive::new()
+            .with_time(KEEPALIVE_IDLE)
+            .with_interval(KEEPALIVE_EVERY);
         socket2::SockRef::from(&s).set_tcp_keepalive(&ka)?;
         let mut z = ZmqSub { s: BufReader::new(s) };
         tokio::time::timeout(Duration::from_secs(10), z.handshake(topic)).await??;
@@ -77,7 +79,11 @@ impl ZmqSub {
 
     async fn frame(&mut self) -> Result<(u8, Vec<u8>)> {
         let flags = self.s.read_u8().await?;
-        let size = if flags & LONG != 0 { self.s.read_u64().await? } else { self.s.read_u8().await? as u64 };
+        let size = if flags & LONG != 0 {
+            self.s.read_u64().await?
+        } else {
+            self.s.read_u8().await? as u64
+        };
         if size > MAX_FRAME {
             bail!("ZMQ frame of {} bytes", size);
         }

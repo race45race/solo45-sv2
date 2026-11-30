@@ -3,9 +3,9 @@
 
 use crate::util::{bip34_push, bits_to_target, merkle_branch, push, sha256d, stratum_prevhash, varint};
 use anyhow::{anyhow, Result};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use parking_lot::Mutex;
 use std::sync::Arc;
 
 /// Raw transactions by wtxid, shared by the jobs (pool.py's tx_cache): a transaction that stays in the mempool
@@ -63,18 +63,25 @@ impl Job {
     /// template's transactions (so it never holds more than the latest template).
     pub fn new(id: &str, tpl: &Value, tag: &[u8], cache: &mut TxCache) -> Result<Job> {
         let height = field(tpl, "height")?.as_u64().ok_or_else(|| anyhow!("height"))?;
-        let prev_hex = field(tpl, "previousblockhash")?.as_str().ok_or_else(|| anyhow!("prev"))?.to_string();
+        let prev_hex = field(tpl, "previousblockhash")?
+            .as_str()
+            .ok_or_else(|| anyhow!("prev"))?
+            .to_string();
         let prev = hex32_rev(&prev_hex)?;
         let version = (field(tpl, "version")?.as_i64().ok_or_else(|| anyhow!("version"))? as u64 & 0xffff_ffff) as u32;
         let bits = u32::from_str_radix(field(tpl, "bits")?.as_str().ok_or_else(|| anyhow!("bits"))?, 16)?;
         let curtime = field(tpl, "curtime")?.as_u64().ok_or_else(|| anyhow!("curtime"))? as u32;
         let mintime = field(tpl, "mintime")?.as_u64().ok_or_else(|| anyhow!("mintime"))? as u32;
-        let value = field(tpl, "coinbasevalue")?.as_u64().ok_or_else(|| anyhow!("coinbasevalue"))?;
+        let value = field(tpl, "coinbasevalue")?
+            .as_u64()
+            .ok_or_else(|| anyhow!("coinbasevalue"))?;
         let witness_commitment = match tpl.get("default_witness_commitment").and_then(|v| v.as_str()) {
             Some(s) => Some(hex::decode(s)?),
             None => None,
         };
-        let txs = field(tpl, "transactions")?.as_array().ok_or_else(|| anyhow!("transactions"))?;
+        let txs = field(tpl, "transactions")?
+            .as_array()
+            .ok_or_else(|| anyhow!("transactions"))?;
         let mut tx_data = Vec::with_capacity(txs.len());
         let mut txids = Vec::with_capacity(txs.len());
         let mut fees = 0u64;
@@ -84,7 +91,12 @@ impl Job {
             let key = t.get("hash").and_then(|h| h.as_str()).unwrap_or(txid);
             let data = match cache.get(key) {
                 Some(d) => d.clone(),
-                None => Arc::new(t["data"].as_str().and_then(crate::util::unhex).ok_or_else(|| anyhow!("tx data"))?),
+                None => Arc::new(
+                    t["data"]
+                        .as_str()
+                        .and_then(crate::util::unhex)
+                        .ok_or_else(|| anyhow!("tx data"))?,
+                ),
             };
             next.insert(key.to_string(), data.clone());
             tx_data.push(data);
@@ -240,7 +252,11 @@ mod tests {
         let spk = hex::decode("0014751e76e8199196d454941c45d1b3a323f1433bd6").unwrap();
         let c2 = j.coinb2(&spk);
         assert_eq!(&c2[..4], &[0xfe, 0xff, 0xff, 0xff], "nSequence must be non-final");
-        assert_eq!(&c2[c2.len() - 4..], &978_111u32.to_le_bytes(), "nLockTime must be height - 1");
+        assert_eq!(
+            &c2[c2.len() - 4..],
+            &978_111u32.to_le_bytes(),
+            "nLockTime must be height - 1"
+        );
         // the whole coinbase still ends with that lock time, right after the outputs
         let mut cb = j.coinb1.clone();
         cb.extend_from_slice(&[0u8; EN1_SIZE + EN2_SIZE]);

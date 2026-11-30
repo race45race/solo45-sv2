@@ -35,7 +35,12 @@ pub async fn serve(pool: Arc<Pool>, listener: TcpListener, kind: Kind) {
                 tokio::spawn(handle(pool.clone(), s, peer, kind));
             }
             Err(e) => {
-                log!("WARNING", "{} accept failed: {}", if kind == Kind::Api { "API" } else { "status page" }, e);
+                log!(
+                    "WARNING",
+                    "{} accept failed: {}",
+                    if kind == Kind::Api { "API" } else { "status page" },
+                    e
+                );
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
@@ -76,7 +81,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 fn is_local(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().map_or(false, |v4| v4.is_loopback()),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
     }
 }
 
@@ -86,7 +91,10 @@ fn default_gateway() -> Option<Ipv4Addr> {
     table.lines().skip(1).find_map(|l| {
         let f: Vec<&str> = l.split_whitespace().collect();
         if f.len() > 2 && f[1] == "00000000" {
-            u32::from_str_radix(f[2], 16).ok().filter(|g| *g != 0).map(|g| Ipv4Addr::from(g.swap_bytes()))
+            u32::from_str_radix(f[2], 16)
+                .ok()
+                .filter(|g| *g != 0)
+                .map(|g| Ipv4Addr::from(g.swap_bytes()))
         } else {
             None
         }
@@ -105,7 +113,7 @@ fn web_change_ok(peer: IpAddr, secret: &str, token: &str) -> bool {
 /// changes through the Umbrel login. Never pool settings, the payout address, the policy, backups or restores.
 fn is_reader(pool: &Pool, ip: IpAddr) -> bool {
     let Some(ip) = v4(ip) else { return false };
-    pool.readers.read().iter().any(|r| *r == ip)
+    pool.readers.read().contains(&ip)
 }
 
 fn v4(ip: IpAddr) -> Option<Ipv4Addr> {
@@ -176,11 +184,14 @@ async fn handle(pool: Arc<Pool>, stream: TcpStream, peer: SocketAddr, kind: Kind
                 let (s, v) = route(&pool, &method, &path, q.length, &mut r).await;
                 (s, Body::Json(v))
             } else {
-                (403, Body::Json(json!({"error": if secret.is_empty() {
-                    "set SOLO45_API_TOKEN (the same on the pool and the dashboard) to use the pool's API from another machine or container"
-                } else {
-                    "the pool's API needs the app's token"
-                }})))
+                (
+                    403,
+                    Body::Json(json!({"error": if secret.is_empty() {
+                        "set SOLO45_API_TOKEN (the same on the pool and the dashboard) to use the pool's API from another machine or container"
+                    } else {
+                        "the pool's API needs the app's token"
+                    }})),
+                )
             }
         }
         Kind::Web => {
@@ -200,20 +211,45 @@ async fn handle(pool: Arc<Pool>, stream: TcpStream, peer: SocketAddr, kind: Kind
                 return;
             }
             if !trusted {
-                log!("WARNING", "status page: refused a request from {} (open Solo45 Core from the Umbrel home screen)", peer.ip());
-                (403, Body::Json(json!({"error": "open Solo45 Core from your Umbrel's home screen"})))
+                log!(
+                    "WARNING",
+                    "status page: refused a request from {} (open Solo45 Core from the Umbrel home screen)",
+                    peer.ip()
+                );
+                (
+                    403,
+                    Body::Json(json!({"error": "open Solo45 Core from your Umbrel's home screen"})),
+                )
             } else if method == "GET" && (path == "/" || path.starts_with("/?")) {
                 (200, Body::Html(PAGE))
             } else if method == "POST" && !q.same_origin() {
-                (403, Body::Json(json!({"error": "changes are only accepted from the Solo45 Core page itself"})))
+                (
+                    403,
+                    Body::Json(json!({"error": "changes are only accepted from the Solo45 Core page itself"})),
+                )
             } else if method == "POST" && !web_change_ok(peer.ip(), &pool.cfg.api_token, &q.token) {
                 // anything on the Umbrel host (or an app on the host's network) also comes from the gateway, and
                 // headers are easy to fake outside a browser: with an app token set, changes need it here too
-                log!("WARNING", "status page: refused a change from {} without the app's token", peer.ip());
-                (403, Body::Json(json!({"error": "changes need the app's token here; on Umbrel, use the Solo45 Core dashboard"})))
+                log!(
+                    "WARNING",
+                    "status page: refused a change from {} without the app's token",
+                    peer.ip()
+                );
+                (
+                    403,
+                    Body::Json(
+                        json!({"error": "changes need the app's token here; on Umbrel, use the Solo45 Core dashboard"}),
+                    ),
+                )
             } else {
-                if matches!((method.as_str(), p), ("GET", "/api/state" | "/api/export" | "/api/shares" | "/api/history")
-                    | ("POST", "/api/worker" | "/api/settings" | "/api/payout" | "/api/policy" | "/api/restore")) {
+                if matches!(
+                    (method.as_str(), p),
+                    ("GET", "/api/state" | "/api/export" | "/api/shares" | "/api/history")
+                        | (
+                            "POST",
+                            "/api/worker" | "/api/settings" | "/api/payout" | "/api/policy" | "/api/restore"
+                        )
+                ) {
                     let (s, v) = route(&pool, &method, &path, q.length, &mut r).await;
                     (s, Body::Json(v))
                 } else if method == "GET" {
@@ -227,7 +263,13 @@ async fn handle(pool: Arc<Pool>, stream: TcpStream, peer: SocketAddr, kind: Kind
     reply(&mut w, status, body).await;
 }
 
-async fn route<R: AsyncRead + Unpin>(pool: &Arc<Pool>, method: &str, path: &str, length: usize, r: &mut R) -> (u16, Value) {
+async fn route<R: AsyncRead + Unpin>(
+    pool: &Arc<Pool>,
+    method: &str,
+    path: &str,
+    length: usize,
+    r: &mut R,
+) -> (u16, Value) {
     let (p, query) = path.split_once('?').unwrap_or((path, ""));
     match (method, p) {
         ("POST", "/api/worker" | "/api/settings" | "/api/payout" | "/api/policy" | "/api/restore") => {
@@ -251,11 +293,18 @@ async fn route<R: AsyncRead + Unpin>(pool: &Arc<Pool>, method: &str, path: &str,
         ("GET", "/api/export") => (200, pool.export_settings()),
         ("GET", "/api/history") => {
             // ?worker=NAME: that miner's own 24 h readings (names are percent-encoded by the page)
-            let w = query.split('&').find_map(|kv| kv.strip_prefix("worker=")).map(pct_decode);
+            let w = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("worker="))
+                .map(pct_decode);
             (200, pool.history(w.as_deref()))
         }
         ("GET", "/api/shares") => {
-            let since = query.split('&').find_map(|kv| kv.strip_prefix("since=")).and_then(|v| v.parse().ok()).unwrap_or(0);
+            let since = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("since="))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             (200, pool.shares_since(since))
         }
         ("GET", "/" | "/api" | "/api/" | "/api/state") => (200, pool.snapshot()),
@@ -277,9 +326,15 @@ async fn reply<W: AsyncWriteExt + Unpin>(w: &mut W, status: u16, body: Body) {
         Body::Json(v) => ("application/json", v.to_string()),
         Body::Html(h) => ("text/html; charset=utf-8", h.to_string()),
     };
-    let msg = format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
+    let msg = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
                        Referrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
-                      status, reason, ctype, body.len(), body);
+        status,
+        reason,
+        ctype,
+        body.len(),
+        body
+    );
     let _ = tokio::time::timeout(Duration::from_secs(10), w.write_all(msg.as_bytes())).await;
     let _ = w.shutdown().await;
 }
@@ -290,7 +345,10 @@ mod tests {
 
     #[test]
     fn same_origin_rules() {
-        let mut q = Req { fetch_site: "same-origin".into(), ..Default::default() };
+        let mut q = Req {
+            fetch_site: "same-origin".into(),
+            ..Default::default()
+        };
         assert!(q.same_origin());
         q.fetch_site = "cross-site".into();
         q.origin = "http://umbrel.local:4546".into();

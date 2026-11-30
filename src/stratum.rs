@@ -6,10 +6,10 @@ use crate::job::{Job, EN2_SIZE};
 use crate::log;
 use crate::pool::{Ctl, Payout, Pool, WorkerHandle, WorkerInfo, AUTH_WINDOW_S, MAX_AUTHORIZE, MAX_DIFF, VERSION_MASK};
 use crate::util::{fmt_diff, g3, hash_diff, hash_meets, now_f, sha256d, sig3};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -109,7 +109,11 @@ pub async fn serve(pool: Arc<Pool>, stream: TcpStream, peer: SocketAddr) {
     let mut line = Vec::with_capacity(1024);
     loop {
         // 15 minutes of silence ends a miner's connection; one that never authorizes gets 2 minutes
-        let wait = if wk.authorized { 900.0 } else { (wk.connected + AUTH_WINDOW_S - now_f()).max(0.1) };
+        let wait = if wk.authorized {
+            900.0
+        } else {
+            (wk.connected + AUTH_WINDOW_S - now_f()).max(0.1)
+        };
         // read_until keeps partly read bytes in `line` when another branch wins, so `line` is cleared only after a
         // whole line has been handled, and the limit counts what is already there
         let mut limited = (&mut reader).take(MAX_LINE + 1 - (line.len() as u64).min(MAX_LINE));
@@ -192,7 +196,8 @@ impl Worker {
 
     async fn send_difficulty(&mut self) -> std::io::Result<()> {
         let d = self.diff;
-        self.send(&json!({"id": null, "method": "mining.set_difficulty", "params": [d]})).await
+        self.send(&json!({"id": null, "method": "mining.set_difficulty", "params": [d]}))
+            .await
     }
 
     /// The (script, address) this miner pays right now.
@@ -204,10 +209,18 @@ impl Worker {
     async fn send_job(&mut self, job: &Arc<Job>, clean: bool) -> std::io::Result<()> {
         let (spk, address) = self.payout();
         let params = job.notify_params(&spk, clean);
-        self.job_sent.insert(job.id.clone(), Sent { diff: self.diff, spk, address });
+        self.job_sent.insert(
+            job.id.clone(),
+            Sent {
+                diff: self.diff,
+                spk,
+                address,
+            },
+        );
         let pool = self.pool.clone();
         self.job_sent.retain(|id, _| pool.job(id).is_some());
-        self.send(&json!({"id": null, "method": "mining.notify", "params": params})).await
+        self.send(&json!({"id": null, "method": "mining.notify", "params": params}))
+            .await
     }
 
     async fn handle(&mut self, msg: &Value) -> std::io::Result<()> {
@@ -217,7 +230,10 @@ impl Worker {
         let params = if params.is_array() { params } else { json!([]) };
         let (reply, after) = match self.dispatch(&method, &params).await {
             Ok((result, after)) => (json!({"id": id, "result": result, "error": null}), after),
-            Err(e) => (json!({"id": id, "result": null, "error": [e.code, e.msg, null]}), After::None),
+            Err(e) => (
+                json!({"id": id, "result": null, "error": [e.code, e.msg, null]}),
+                After::None,
+            ),
         };
         self.send(&reply).await?;
         match after {
@@ -237,10 +253,19 @@ impl Worker {
         let bad = || err(20, "Bad request");
         match method {
             "mining.subscribe" => {
-                self.agent = p.get(0).and_then(|a| a.as_str()).unwrap_or("").chars().take(60).collect();
+                self.agent = p
+                    .get(0)
+                    .and_then(|a| a.as_str())
+                    .unwrap_or("")
+                    .chars()
+                    .take(60)
+                    .collect();
                 self.info.lock().agent = self.agent.clone();
                 let sid = hex::encode(self.en1);
-                Ok((json!([[["mining.set_difficulty", sid], ["mining.notify", sid]], sid, EN2_SIZE]), After::None))
+                Ok((
+                    json!([[["mining.set_difficulty", sid], ["mining.notify", sid]], sid, EN2_SIZE]),
+                    After::None,
+                ))
             }
             "mining.configure" => {
                 let exts = p.get(0).and_then(|e| e.as_array()).cloned().unwrap_or_default();
@@ -249,7 +274,10 @@ impl Worker {
                 for ext in exts {
                     let ext = ext.as_str().unwrap_or("").to_string();
                     if ext == "version-rolling" {
-                        let asked = opts.get("version-rolling.mask").and_then(|m| m.as_str()).unwrap_or("ffffffff");
+                        let asked = opts
+                            .get("version-rolling.mask")
+                            .and_then(|m| m.as_str())
+                            .unwrap_or("ffffffff");
                         let asked = u32::from_str_radix(asked, 16).map_err(|_| bad())?;
                         result.insert("version-rolling".into(), json!(true));
                         self.vmask = VERSION_MASK & asked;
@@ -267,7 +295,14 @@ impl Worker {
                 if self.override_diff().is_none() && !self.remembered {
                     self.set_diff(d);
                 }
-                Ok((json!(true), if self.authorized { After::Difficulty } else { After::None }))
+                Ok((
+                    json!(true),
+                    if self.authorized {
+                        After::Difficulty
+                    } else {
+                        After::None
+                    },
+                ))
             }
             "mining.submit" => Ok((json!(self.submit(p).await?), After::None)),
             "mining.extranonce.subscribe" => Ok((json!(true), After::None)),
@@ -284,7 +319,11 @@ impl Worker {
     }
 
     fn share_seconds(&self) -> f64 {
-        self.pool.override_for(&self.name).get("share_seconds").and_then(|d| d.as_f64()).unwrap_or(self.pool.cfg.share_seconds)
+        self.pool
+            .override_for(&self.name)
+            .get("share_seconds")
+            .and_then(|d| d.as_f64())
+            .unwrap_or(self.pool.cfg.share_seconds)
     }
 
     async fn authorize(&mut self, p: &Value) -> Result<(Value, After), StratumError> {
@@ -301,12 +340,22 @@ impl Worker {
         let (address, spk) = match self.pool.payout_for(&user).await {
             Payout::To(address, spk) => (address, spk),
             Payout::NoAddress => {
-                log!("INFO", "refused {} {}: no payout address yet (set one, or put an address in the miner's username)", self.ip, user);
+                log!(
+                    "INFO",
+                    "refused {} {}: no payout address yet (set one, or put an address in the miner's username)",
+                    self.ip,
+                    user
+                );
                 return Ok((json!(false), After::None));
             }
             Payout::NoAnswer => {
-                log!("INFO", "refused {} {} for now: the node can't check the address in its username (down, starting or \
-                              slow); the miner will try again", self.ip, user);
+                log!(
+                    "INFO",
+                    "refused {} {} for now: the node can't check the address in its username (down, starting or \
+                              slow); the miner will try again",
+                    self.ip,
+                    user
+                );
                 return Ok((json!(false), After::None));
             }
         };
@@ -335,9 +384,21 @@ impl Worker {
             i.diff = self.diff;
         }
         self.authorized = true;
-        self.pool.workers.lock()
-            .insert(self.id, WorkerHandle { info: self.info.clone(), ctl: self.ctl_tx.clone() });
-        log!("INFO", "authorized {} {} ({}) pays {}", self.ip, self.name, self.agent, address);
+        self.pool.workers.lock().insert(
+            self.id,
+            WorkerHandle {
+                info: self.info.clone(),
+                ctl: self.ctl_tx.clone(),
+            },
+        );
+        log!(
+            "INFO",
+            "authorized {} {} ({}) pays {}",
+            self.ip,
+            self.name,
+            self.agent,
+            address
+        );
         Ok((json!(true), After::FirstJob))
     }
 
@@ -387,14 +448,22 @@ impl Worker {
         let nonce = nonce as u32;
         let version = match vbits {
             None => job.version,
-            Some(v) if v & !(VERSION_MASK as u64) != 0 => return Err(self.reject("bad-version", 20, "Invalid version bits")),
+            Some(v) if v & !(VERSION_MASK as u64) != 0 => {
+                return Err(self.reject("bad-version", 20, "Invalid version bits"))
+            }
             Some(v) => {
                 if v as u32 & !self.vmask != 0 && !self.vmask_warned {
                     // still inside BIP-320's bits, so the block would be valid: accept (a reject could lose a block)
                     // and tell the owner once per connection
                     self.vmask_warned = true;
-                    log!("WARNING", "{} {} rolls version bits {:08x} outside the mask it agreed to ({:08x}); shares still accepted",
-                         self.ip, self.name, v, self.vmask);
+                    log!(
+                        "WARNING",
+                        "{} {} rolls version bits {:08x} outside the mask it agreed to ({:08x}); shares still accepted",
+                        self.ip,
+                        self.name,
+                        v,
+                        self.vmask
+                    );
                 }
                 (job.version & !VERSION_MASK) | v as u32
             }
@@ -422,7 +491,15 @@ impl Worker {
         if is_block {
             job.seen.lock().insert(key); // before the submission, so a resend counts as a duplicate
             let pool = self.pool.clone();
-            tokio::spawn(pool.found_block(self.name.clone(), self.ip.clone(), address, job.clone(), header, coinbase, share_diff));
+            tokio::spawn(pool.found_block(
+                self.name.clone(),
+                self.ip.clone(),
+                address,
+                job.clone(),
+                header,
+                coinbase,
+                share_diff,
+            ));
         }
         let required = self.job_sent.get(&job.id).map_or(self.diff, |s| s.diff).min(self.diff);
         if !is_block && share_diff < required * (1.0 - 1e-9) {
@@ -444,7 +521,7 @@ impl Worker {
             i.last_height = Some(job.height);
             i.switches_at_once = self.switches_at_once;
             i.shares.push_back((now, credit));
-            while i.shares.front().map_or(false, |s| s.0 < now - 3600.0) {
+            while i.shares.front().is_some_and(|s| s.0 < now - 3600.0) {
                 i.shares.pop_front();
             }
             if share_diff > i.best {
@@ -461,7 +538,11 @@ impl Worker {
         if share_diff < job_diff * (1.0 - 1e-9) {
             self.switches_at_once = true;
         }
-        if self.switches_at_once { self.diff } else { job_diff }
+        if self.switches_at_once {
+            self.diff
+        } else {
+            job_diff
+        }
     }
 
     /// pool.py's vardiff: 40 shares or 10 minutes; changes under x1.5 ignored; two windows must agree unless x4.
@@ -475,7 +556,11 @@ impl Worker {
         if self.vd_count < 40 && elapsed < 600.0 && !far_too_high {
             return None;
         }
-        let mut ideal = if self.vd_count > 0 { self.vd_work * target / elapsed } else { self.diff / 4.0 };
+        let mut ideal = if self.vd_count > 0 {
+            self.vd_work * target / elapsed
+        } else {
+            self.diff / 4.0
+        };
         ideal = ideal.max(self.diff / 8.0).min(self.diff * 16.0);
         ideal = sig3(ideal).max(self.pool.cfg.min_diff).min(MAX_DIFF);
         self.vd_start = now;

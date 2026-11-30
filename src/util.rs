@@ -24,12 +24,12 @@ static HEX_LUT: [u8; 256] = hex_lut();
 /// this one about 2 ms. None for odd lengths or non-hex characters.
 pub fn unhex(s: &str) -> Option<Vec<u8>> {
     let b = s.as_bytes();
-    if b.len() % 2 != 0 {
+    if !b.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(b.len() / 2);
     let mut bad = 0u8;
-    for p in b.chunks_exact(2) {
+    for p in b.as_chunks::<2>().0 {
         let (h, l) = (HEX_LUT[p[0] as usize], HEX_LUT[p[1] as usize]);
         bad |= h | l;
         out.push((h << 4) | (l & 0x0f));
@@ -190,7 +190,11 @@ pub fn hash_diff(hash_le: &[u8; 32]) -> f64 {
 /// Difficulty of a big-endian target (pool.py's DIFF1 / job.target): the network difficulty.
 pub fn target_diff(target_be: &[u8; 32]) -> f64 {
     let v = target_be.iter().fold(0f64, |v, &b| v * 256.0 + b as f64);
-    if v == 0.0 { 0.0 } else { 65535.0 * 2f64.powi(208) / v }
+    if v == 0.0 {
+        0.0
+    } else {
+        65535.0 * 2f64.powi(208) / v
+    }
 }
 
 /// Hashes per second from (time, difficulty) shares in the last `window` seconds.
@@ -239,7 +243,7 @@ pub fn commas(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -249,7 +253,10 @@ pub fn commas(n: u64) -> String {
 
 /// Seconds since 1970 as a float.
 pub fn now_f() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 /// "2026-11-20 15:04:05,123" (UTC), the same timestamp shape as pool.py's log.
@@ -270,7 +277,16 @@ pub fn stamp() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02},{:03}", y, m, d, sod / 3600, sod / 60 % 60, sod % 60, ms)
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02},{:03}",
+        y,
+        m,
+        d,
+        sod / 3600,
+        sod / 60 % 60,
+        sod % 60,
+        ms
+    )
 }
 
 /// Log a line to stdout in pool.py's format.
@@ -295,7 +311,11 @@ const LOG_MAX: u64 = 20 << 20;
 
 pub fn log_to_file(path: &str) {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    *LOG.lock() = Some(LogFile { path: path.to_string(), file: None, size });
+    *LOG.lock() = Some(LogFile {
+        path: path.to_string(),
+        file: None,
+        size,
+    });
 }
 
 pub fn log_line(line: &str) {
@@ -379,7 +399,10 @@ mod tests {
 
     #[test]
     fn script_num_edges() {
-        let got: Vec<String> = [1u64, 127, 128, 255, 256, 32768].iter().map(|&x| hex::encode(script_num(x))).collect();
+        let got: Vec<String> = [1u64, 127, 128, 255, 256, 32768]
+            .iter()
+            .map(|&x| hex::encode(script_num(x)))
+            .collect();
         assert_eq!(got, ["01", "7f", "8000", "ff00", "0001", "008000"]);
     }
 
@@ -418,13 +441,21 @@ mod tests {
     #[test]
     fn genesis_header_meets_its_target() {
         let hdr = hex::decode(concat!(
-            "01000000", "0000000000000000000000000000000000000000000000000000000000000000",
+            "01000000",
+            "0000000000000000000000000000000000000000000000000000000000000000",
             "3ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4a",
-            "29ab5f49", "ffff001d", "1dac2b7c")).unwrap();
+            "29ab5f49",
+            "ffff001d",
+            "1dac2b7c"
+        ))
+        .unwrap();
         let h = sha256d(&hdr);
         let mut disp = h;
         disp.reverse();
-        assert_eq!(hex::encode(disp), "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f");
+        assert_eq!(
+            hex::encode(disp),
+            "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"
+        );
         assert!(hash_meets(&h, &bits_to_target(0x1d00ffff)));
     }
 }

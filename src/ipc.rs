@@ -14,11 +14,11 @@
 
 use crate::util::sha256d;
 use bitcoin_core_sv2::runtime_api::{template_distribution_protocol, BitcoinCoreVersion};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use stratum_core::parsers_sv2::TemplateDistributionOwned;
@@ -92,12 +92,17 @@ impl Ipc {
         self.skipped.fetch_add(1, Ordering::Relaxed);
         *self.last_skip.lock() = Some((reason.to_string(), Instant::now()));
         let mut logged = self.skip_logged.lock();
-        let quiet = logged.as_ref().map_or(false, |(r, at)| {
+        let quiet = logged.as_ref().is_some_and(|(r, at)| {
             at.elapsed() < Duration::from_secs(10) || (r == reason && at.elapsed() < Duration::from_secs(600))
         });
         if !quiet {
-            crate::log!("WARNING", "IPC: template {} skipped: {} ({} skipped so far)", template_id, reason,
-                        self.skipped.load(Ordering::Relaxed));
+            crate::log!(
+                "WARNING",
+                "IPC: template {} skipped: {} ({} skipped so far)",
+                template_id,
+                reason,
+                self.skipped.load(Ordering::Relaxed)
+            );
             *logged = Some((reason.to_string(), Instant::now()));
         }
     }
@@ -107,56 +112,83 @@ impl Ipc {
 pub fn start(sock: PathBuf, chain: String) -> Arc<Ipc> {
     let ipc = Arc::new(Ipc::default());
     let me = ipc.clone();
-    std::thread::Builder::new().name("ipc".into()).spawn(move || {
-        let rt = match tokio::runtime::Runtime::new() {
-            Ok(rt) => rt,
-            Err(e) => {
-                crate::log!("ERROR", "IPC: no runtime: {}", e);
-                return;
-            }
-        };
-        let mut first = true;
-        loop {
-            if !first {
-                me.reconnects.fetch_add(1, Ordering::Relaxed);
-            }
-            first = false;
-            let local = tokio::task::LocalSet::new();
-            let r = local.block_on(&rt, session(me.clone(), sock.clone(), &chain));
-            me.up.store(false, Ordering::Relaxed);
-            if let Err(e) = r {
-                let was = me.last_error.lock().replace(e.clone());
-                if was.as_deref() != Some(e.as_str()) {
-                    crate::log!("WARNING", "IPC: {} (templates come from getblocktemplate; trying again every 15 s)", e);
+    std::thread::Builder::new()
+        .name("ipc".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Runtime::new() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    crate::log!("ERROR", "IPC: no runtime: {}", e);
+                    return;
                 }
+            };
+            let mut first = true;
+            loop {
+                if !first {
+                    me.reconnects.fetch_add(1, Ordering::Relaxed);
+                }
+                first = false;
+                let local = tokio::task::LocalSet::new();
+                let r = local.block_on(&rt, session(me.clone(), sock.clone(), &chain));
+                me.up.store(false, Ordering::Relaxed);
+                if let Err(e) = r {
+                    let was = me.last_error.lock().replace(e.clone());
+                    if was.as_deref() != Some(e.as_str()) {
+                        crate::log!(
+                            "WARNING",
+                            "IPC: {} (templates come from getblocktemplate; trying again every 15 s)",
+                            e
+                        );
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(15));
             }
-            std::thread::sleep(Duration::from_secs(15));
-        }
-    }).expect("ipc thread");
+        })
+        .expect("ipc thread");
     ipc
 }
 
 async fn session(ipc: Arc<Ipc>, sock: PathBuf, chain: &str) -> Result<(), String> {
     if !sock.exists() {
-        return Err(format!("no IPC socket at {} (is the node's IPC mining interface on?)", sock.display()));
+        return Err(format!(
+            "no IPC socket at {} (is the node's IPC mining interface on?)",
+            sock.display()
+        ));
     }
     let cancel = CancellationToken::new();
     let (to_core, to_core_rx) = async_channel::unbounded();
     let (from_core_tx, from_core) = async_channel::unbounded();
     // a new template when the block's fees rise by 1,000 sats, at most once a second; a new block: at once
-    let mut tdp = template_distribution_protocol::new(BitcoinCoreVersion::V32X, &sock, 1000, 1, None,
-                                                      to_core_rx, from_core_tx, cancel.clone())
-        .await
-        .map_err(|e| format!("can't connect to {}: {:?}", sock.display(), e))?;
+    let mut tdp = template_distribution_protocol::new(
+        BitcoinCoreVersion::V32X,
+        &sock,
+        1000,
+        1,
+        None,
+        to_core_rx,
+        from_core_tx,
+        cancel.clone(),
+    )
+    .await
+    .map_err(|e| format!("can't connect to {}: {:?}", sock.display(), e))?;
     let runner = tokio::task::spawn_local(async move { tdp.run().await });
     // Solo45's coinbase: the payout output (up to a 34-byte P2WSH/P2TR script) plus our tag in the scriptSig
-    to_core.send(TemplateDistributionOwned::CoinbaseOutputConstraints(CoinbaseOutputConstraintsOwned {
-        coinbase_output_max_additional_size: 64,
-        coinbase_output_max_additional_sigops: 4,
-    })).await.map_err(|_| "IPC session closed at once".to_string())?;
+    to_core
+        .send(TemplateDistributionOwned::CoinbaseOutputConstraints(
+            CoinbaseOutputConstraintsOwned {
+                coinbase_output_max_additional_size: 64,
+                coinbase_output_max_additional_sigops: 4,
+            },
+        ))
+        .await
+        .map_err(|_| "IPC session closed at once".to_string())?;
     ipc.up.store(true, Ordering::Relaxed);
     *ipc.last_error.lock() = None;
-    crate::log!("INFO", "IPC: connected to Bitcoin Core at {} (templates over the IPC mining interface)", sock.display());
+    crate::log!(
+        "INFO",
+        "IPC: connected to Bitcoin Core at {} (templates over the IPC mining interface)",
+        sock.display()
+    );
     let mut pending: HashMap<u64, Pending> = HashMap::new();
     let mut futures: HashMap<u64, Pending> = HashMap::new(); // future templates wait for their SetNewPrevHash
     let mut prev: Option<String> = None; // the tip the current templates build on (display hex)
@@ -167,7 +199,9 @@ async fn session(ipc: Arc<Ipc>, sock: PathBuf, chain: &str) -> Result<(), String
             m = from_core.recv() => m,
             _ = cancel.cancelled() => break Err("IPC session ended".to_string()),
         };
-        let Ok(msg) = msg else { break Err("IPC session ended".to_string()) };
+        let Ok(msg) = msg else {
+            break Err("IPC session ended".to_string());
+        };
         match msg {
             TemplateDistributionOwned::NewTemplate(t) => {
                 let p = match pending_from(&t) {
@@ -181,8 +215,13 @@ async fn session(ipc: Arc<Ipc>, sock: PathBuf, chain: &str) -> Result<(), String
                     futures.insert(t.template_id, p);
                 } else if prev.is_some() {
                     pending.insert(t.template_id, p);
-                    let _ = to_core.send(TemplateDistributionOwned::RequestTransactionData(
-                        RequestTransactionDataOwned { template_id: t.template_id })).await;
+                    let _ = to_core
+                        .send(TemplateDistributionOwned::RequestTransactionData(
+                            RequestTransactionDataOwned {
+                                template_id: t.template_id,
+                            },
+                        ))
+                        .await;
                 }
             }
             TemplateDistributionOwned::SetNewPrevHash(s) => {
@@ -196,11 +235,21 @@ async fn session(ipc: Arc<Ipc>, sock: PathBuf, chain: &str) -> Result<(), String
                 let fut = futures.remove(&s.template_id);
                 // the new block's height (from its pre-built template), bits and earliest time: an empty job's header
                 *ipc.tip.lock() = fut.as_ref().map(|p| IpcTip {
-                    prev_hex: hex.clone(), height: p.height, bits: s.n_bits, ntime: s.ntime_start, version: p.version });
+                    prev_hex: hex.clone(),
+                    height: p.height,
+                    bits: s.n_bits,
+                    ntime: s.ntime_start,
+                    version: p.version,
+                });
                 if let Some(p) = fut {
                     pending.insert(s.template_id, p);
-                    let _ = to_core.send(TemplateDistributionOwned::RequestTransactionData(
-                        RequestTransactionDataOwned { template_id: s.template_id })).await;
+                    let _ = to_core
+                        .send(TemplateDistributionOwned::RequestTransactionData(
+                            RequestTransactionDataOwned {
+                                template_id: s.template_id,
+                            },
+                        ))
+                        .await;
                 }
                 futures.clear();
                 if let Some(tx) = ipc.tip_tx.lock().as_ref() {
@@ -208,17 +257,31 @@ async fn session(ipc: Arc<Ipc>, sock: PathBuf, chain: &str) -> Result<(), String
                 }
             }
             TemplateDistributionOwned::RequestTransactionDataSuccess(d) => {
-                let Some(p) = pending.remove(&d.template_id) else { continue };
+                let Some(p) = pending.remove(&d.template_id) else {
+                    continue;
+                };
                 let Some(prev_hex) = prev.clone() else { continue };
                 if !d.excess_data.as_ref().iter().all(|b| *b == 0) {
                     // the coinbase witness the commitment was made for isn't the all-zero one the pool uses
-                    ipc.skip(d.template_id, "its witness commitment is for a non-zero coinbase witness");
+                    ipc.skip(
+                        d.template_id,
+                        "its witness commitment is for a non-zero coinbase witness",
+                    );
                     continue;
                 }
-                let txs: Vec<Vec<u8>> = d.transaction_list.into_inner().into_iter().map(|t| t.as_ref().to_vec()).collect();
+                let txs: Vec<Vec<u8>> = d
+                    .transaction_list
+                    .into_inner()
+                    .into_iter()
+                    .map(|t| t.as_ref().to_vec())
+                    .collect();
                 match to_gbt(&p, &prev_hex, bits, ntime, &txs, chain) {
                     Ok(tpl) => {
-                        *ipc.latest.lock() = Some(Arc::new(IpcTemplate { tpl, prev_hex, at: Instant::now() }));
+                        *ipc.latest.lock() = Some(Arc::new(IpcTemplate {
+                            tpl,
+                            prev_hex,
+                            at: Instant::now(),
+                        }));
                         ipc.templates.fetch_add(1, Ordering::Relaxed);
                         ipc.ready.notify_waiters();
                     }
@@ -229,7 +292,10 @@ async fn session(ipc: Arc<Ipc>, sock: PathBuf, chain: &str) -> Result<(), String
                 // only a template still wanted counts: a new block clears the requests it made stale
                 if pending.remove(&e.template_id).is_some() {
                     let code = String::from_utf8_lossy(e.error_code.as_ref()).to_string();
-                    ipc.skip(e.template_id, &format!("the node sent no transactions for it ({})", code));
+                    ipc.skip(
+                        e.template_id,
+                        &format!("the node sent no transactions for it ({})", code),
+                    );
                 }
             }
             _ => {}
@@ -343,7 +409,11 @@ pub fn empty_template(t: &IpcTip, now: f64, chain: &str) -> Value {
 pub fn subsidy(height: u64, chain: &str) -> u64 {
     let interval = if chain == "regtest" { 150 } else { 210_000 };
     let halvings = height / interval;
-    if halvings >= 64 { 0 } else { 5_000_000_000u64 >> halvings }
+    if halvings >= 64 {
+        0
+    } else {
+        5_000_000_000u64 >> halvings
+    }
 }
 
 fn to_gbt(p: &Pending, prev_hex: &str, bits: u32, ntime: u32, txs: &[Vec<u8>], chain: &str) -> Result<Value, String> {
@@ -352,7 +422,10 @@ fn to_gbt(p: &Pending, prev_hex: &str, bits: u32, ntime: u32, txs: &[Vec<u8>], c
         let (txid, hash) = tx_ids(raw).ok_or("a transaction couldn't be read")?;
         list.push(json!({"txid": txid, "hash": hash, "data": hex::encode(raw)}));
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as u32).unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0);
     let mut tpl = json!({
         "height": p.height,
         "previousblockhash": prev_hex,
@@ -377,7 +450,13 @@ mod tests {
 
     #[test]
     fn empty_template_from_cores_new_block() {
-        let t = IpcTip { prev_hex: "00ab".into(), height: 977_760, bits: 0x17023a04, ntime: 1_800_000_000, version: 0x20000000 };
+        let t = IpcTip {
+            prev_hex: "00ab".into(),
+            height: 977_760,
+            bits: 0x17023a04,
+            ntime: 1_800_000_000,
+            version: 0x20000000,
+        };
         let e = empty_template(&t, 1_700_000_000.0, "main");
         assert_eq!(e["height"], 977_760);
         assert_eq!(e["previousblockhash"], "00ab");
@@ -387,9 +466,15 @@ mod tests {
         assert_eq!(e["transactions"], json!([]));
         assert_eq!(empty_template(&t, 1_900_000_000.0, "main")["curtime"], 1_900_000_000u64);
         // the first block of a difficulty period works too (Core's bits are already the new ones)
-        let t2 = IpcTip { height: 2016 * 485, ..t.clone() };
+        let t2 = IpcTip {
+            height: 2016 * 485,
+            ..t.clone()
+        };
         assert_eq!(empty_template(&t2, 0.0, "main")["height"], 2016 * 485);
-        assert_eq!(empty_template(&IpcTip { height: 300, ..t }, 0.0, "regtest")["coinbasevalue"], 1_250_000_000u64);
+        assert_eq!(
+            empty_template(&IpcTip { height: 300, ..t }, 0.0, "regtest")["coinbasevalue"],
+            1_250_000_000u64
+        );
     }
 
     #[test]
@@ -401,7 +486,10 @@ mod tests {
         ipc.skip(2, "the node sent no transactions for it (template-id-not-found)");
         let s = ipc.status();
         assert_eq!(s["skipped"], 2);
-        assert_eq!(s["last_skip"]["reason"], "the node sent no transactions for it (template-id-not-found)");
+        assert_eq!(
+            s["last_skip"]["reason"],
+            "the node sent no transactions for it (template-id-not-found)"
+        );
         assert!(s["last_skip"]["age_s"].as_f64().unwrap() < 5.0);
     }
 

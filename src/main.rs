@@ -12,8 +12,8 @@ mod api;
 mod devices;
 mod ipc;
 mod job;
-mod pool;
 mod policy;
+mod pool;
 mod rpc;
 mod stallguard;
 mod stratum;
@@ -71,15 +71,29 @@ async fn serve() -> Result<()> {
         let web = tokio::net::TcpListener::bind(("0.0.0.0", cfg.web_port)).await?;
         tokio::spawn(api::serve(pool.clone(), web, api::Kind::Web));
     }
-    if std::env::var("SOLO45_SV2_PORT").map_or(false, |p| !p.is_empty() && p != "0") {
-        log!("WARNING", "SOLO45_SV2_PORT is set, but this version has no Stratum V2 (removed in 0.0.34): only Stratum V1 \
-                         on :{} is open", cfg.stratum_port);
+    if std::env::var("SOLO45_SV2_PORT").is_ok_and(|p| !p.is_empty() && p != "0") {
+        log!(
+            "WARNING",
+            "SOLO45_SV2_PORT is set, but this version has no Stratum V2 (removed in 0.0.34): only Stratum V1 \
+                         on :{} is open",
+            cfg.stratum_port
+        );
     }
-    log!("INFO", "Solo45 Core {}: stratum on :{}, api on :{}{}, height {}, pays {} by default{}",
-        env!("CARGO_PKG_VERSION"), cfg.stratum_port, cfg.api_port,
-        if cfg.web_port != 0 { format!(", status page on :{}", cfg.web_port) } else { String::new() },
+    log!(
+        "INFO",
+        "Solo45 Core {}: stratum on :{}, api on :{}{}, height {}, pays {} by default{}",
+        env!("CARGO_PKG_VERSION"),
+        cfg.stratum_port,
+        cfg.api_port,
+        if cfg.web_port != 0 {
+            format!(", status page on :{}", cfg.web_port)
+        } else {
+            String::new()
+        },
         pool.current().map_or(0, |j| j.height),
-        pool.default_address(), if pool.pays_default() { " (every miner)" } else { "" });
+        pool.default_address(),
+        if pool.pays_default() { " (every miner)" } else { "" }
+    );
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut warned: std::collections::HashMap<std::net::IpAddr, f64> = std::collections::HashMap::new();
     loop {
@@ -120,7 +134,9 @@ async fn node() -> Result<()> {
     let t0 = std::time::Instant::now();
     let info = rpc.call("getblockchaininfo", json!([])).await?;
     let t1 = t0.elapsed();
-    let tpl = rpc.call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}])).await?;
+    let tpl = rpc
+        .call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}]))
+        .await?;
     let t2 = t0.elapsed();
     let j = job::Job::new("1", &tpl, b"Solo45", &mut job::TxCache::new())?;
     let spk = hex::decode("0014751e76e8199196d454941c45d1b3a323f1433bd6")?; // BIP 173's example address (timing only)
@@ -130,7 +146,12 @@ async fn node() -> Result<()> {
         "chain {} height {} | template height {} with {} txs, fees {} sat, {} merkle branches | coinb1 {} B, coinb2 {} B",
         info["chain"], info["blocks"], j.height, j.tx_data.len(), j.fees, j.branch.len(), j.coinb1.len(), cb2.len()
     );
-    println!("timing: chain info {:?}, template {:?}, job built {:?}", t1, t2 - t1, t3 - t2);
+    println!(
+        "timing: chain info {:?}, template {:?}, job built {:?}",
+        t1,
+        t2 - t1,
+        t3 - t2
+    );
     Ok(())
 }
 
@@ -148,13 +169,23 @@ fn policy_dump(tpl_path: &str, cfg_path: &str) -> Result<()> {
     if std::env::var("S45_PROFILE").is_ok() {
         let txs = tpl["transactions"].as_array().unwrap();
         let t0 = std::time::Instant::now();
-        let raws: Vec<Vec<u8>> = txs.iter().map(|t| util::unhex(t["data"].as_str().unwrap()).unwrap()).collect();
+        let raws: Vec<Vec<u8>> = txs
+            .iter()
+            .map(|t| util::unhex(t["data"].as_str().unwrap()).unwrap())
+            .collect();
         let t1 = t0.elapsed();
         let n: usize = raws.iter().filter(|r| r.windows(2).any(|w| w == [0, 0x63])).count();
         let t2 = t0.elapsed();
         let parsed = raws.iter().filter(|r| policy::parse_tx(r, false).is_some()).count();
         let t3 = t0.elapsed();
-        eprintln!("hex decode {:?}, envelope scan {:?} ({} hits), parse {:?} ({} ok)", t1, t2 - t1, n, t3 - t2, parsed);
+        eprintln!(
+            "hex decode {:?}, envelope scan {:?} ({} hits), parse {:?} ({} ok)",
+            t1,
+            t2 - t1,
+            n,
+            t3 - t2,
+            parsed
+        );
     }
     let applied = policy::apply(&tpl, &r);
     let out = json!({

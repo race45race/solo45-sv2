@@ -10,6 +10,7 @@ use crate::stallguard::StallGuard;
 use crate::util::{address_plausible, commas, fmt_diff, g3, hashrate, median, now_f, sha256d, target_diff};
 use crate::zmq::ZmqSub;
 use anyhow::Result;
+use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -17,7 +18,6 @@ use std::io::Write;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use parking_lot::{Mutex, RwLock};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
@@ -82,7 +82,11 @@ pub struct Config {
 }
 
 fn env<T: std::str::FromStr>(k: &str, d: T) -> T {
-    std::env::var(k).ok().filter(|v| !v.is_empty()).and_then(|v| v.parse().ok()).unwrap_or(d)
+    std::env::var(k)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(d)
 }
 
 impl Config {
@@ -92,11 +96,18 @@ impl Config {
             stratum_port: env("SOLO45_STRATUM_PORT", 3346),
             api_port: env("SOLO45_API_PORT", 3386),
             web_port: env("SOLO45_WEB_PORT", 0), // the status page; 0 = off (the Umbrel app sets 8346)
-            web_readers: std::env::var("SOLO45_WEB_READERS").unwrap_or_default().split(',')
-                .map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(), // e.g. the Solo45 dashboard's container
+            web_readers: std::env::var("SOLO45_WEB_READERS")
+                .unwrap_or_default()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(), // e.g. the Solo45 dashboard's container
             api_token: env("SOLO45_API_TOKEN", String::new()),
             rpc_url: env("BITCOIN_RPC_URL", "http://127.0.0.1:8332/".to_string()),
-            rpc_cookie: env("BITCOIN_RPC_COOKIE", "~/umbrel/app-data/bitcoin/data/bitcoin/.cookie".to_string()),
+            rpc_cookie: env(
+                "BITCOIN_RPC_COOKIE",
+                "~/umbrel/app-data/bitcoin/data/bitcoin/.cookie".to_string(),
+            ),
             rpc_user: env("BITCOIN_RPC_USER", String::new()),
             rpc_pass: env("BITCOIN_RPC_PASS", String::new()),
             zmq_hashblock: env("BITCOIN_ZMQ_HASHBLOCK", String::new()),
@@ -155,7 +166,13 @@ fn load_state(path: &str) -> (Value, bool) {
     }
     let why = match read(path) {
         Ok(v) => return (v, false),
-        Err(e) => if exists(path) { e } else { "it is missing".to_string() },
+        Err(e) => {
+            if exists(path) {
+                e
+            } else {
+                "it is missing".to_string()
+            }
+        }
     };
     let mut kept = String::new();
     if exists(path) {
@@ -166,13 +183,24 @@ fn load_state(path: &str) -> (Value, bool) {
     }
     match read(&bak) {
         Ok(v) => {
-            log!("ERROR", "state.json can't be read ({}): using its backup state.json.bak (a setting changed in the last \
-                           10 minutes may be missing: check the Settings tab){}", why, kept);
+            log!(
+                "ERROR",
+                "state.json can't be read ({}): using its backup state.json.bak (a setting changed in the last \
+                           10 minutes may be missing: check the Settings tab){}",
+                why,
+                kept
+            );
             (v, false)
         }
         Err(e) => {
-            log!("ERROR", "state.json can't be read ({}) and neither can its backup ({}): starting like a new install. \
-                           Enter the payout address again; per-miner settings and best shares are gone{}", why, e, kept);
+            log!(
+                "ERROR",
+                "state.json can't be read ({}) and neither can its backup ({}): starting like a new install. \
+                           Enter the payout address again; per-miner settings and best shares are gone{}",
+                why,
+                e,
+                kept
+            );
             (json!({}), true)
         }
     }
@@ -217,9 +245,21 @@ pub struct WorkerInfo {
 impl WorkerInfo {
     pub fn new(ip: &str, now: f64) -> WorkerInfo {
         WorkerInfo {
-            name: String::new(), ip: ip.to_string(), agent: String::new(), user: String::new(), address: String::new(),
-            spk: Vec::new(), diff: 0.0, switches_at_once: false, accepted: 0, rejected: BTreeMap::new(), best: 0.0,
-            last_share: 0.0, last_height: None, connected: now, shares: VecDeque::new(),
+            name: String::new(),
+            ip: ip.to_string(),
+            agent: String::new(),
+            user: String::new(),
+            address: String::new(),
+            spk: Vec::new(),
+            diff: 0.0,
+            switches_at_once: false,
+            accepted: 0,
+            rejected: BTreeMap::new(),
+            best: 0.0,
+            last_share: 0.0,
+            last_height: None,
+            connected: now,
+            shares: VecDeque::new(),
         }
     }
 }
@@ -263,7 +303,10 @@ const RECENT_BLOCKS: usize = 30;
 
 impl Stats {
     fn recent_for(&mut self, height: u64) -> Option<&mut Value> {
-        self.recent.iter_mut().rev().find(|r| r["height"].as_u64() == Some(height))
+        self.recent
+            .iter_mut()
+            .rev()
+            .find(|r| r["height"].as_u64() == Some(height))
     }
 }
 
@@ -311,13 +354,33 @@ pub struct PolicyState {
     path: String,
 }
 
-const POLICY_KEEP: [&str; 13] = ["height", "at", "mode", "filtered", "txs", "fees", "skipped", "fees_skipped",
-                                 "weight_skipped", "by_rule", "watched", "fees_watched", "watch_by_rule"];
+const POLICY_KEEP: [&str; 13] = [
+    "height",
+    "at",
+    "mode",
+    "filtered",
+    "txs",
+    "fees",
+    "skipped",
+    "fees_skipped",
+    "weight_skipped",
+    "by_rule",
+    "watched",
+    "fees_watched",
+    "watch_by_rule",
+];
 const DAY: f64 = 86400.0;
 
 impl PolicyState {
     fn load(cfg: Value, path: String) -> PolicyState {
-        let mut p = PolicyState { cfg, heights: VecDeque::new(), fallback_height: None, history: vec![], file_lines: 0, path };
+        let mut p = PolicyState {
+            cfg,
+            heights: VecDeque::new(),
+            fallback_height: None,
+            history: vec![],
+            file_lines: 0,
+            path,
+        };
         let cutoff = now_f() - 30.0 * DAY;
         let mut keep: BTreeMap<u64, Value> = BTreeMap::new();
         if let Ok(text) = std::fs::read_to_string(&p.path) {
@@ -368,7 +431,10 @@ impl PolicyState {
             self.write_history(); // about once a day, drop old lines from the file
             return;
         }
-        let r = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)
+        let r = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
             .and_then(|mut f| writeln!(f, "{}", e));
         match r {
             Ok(()) => self.file_lines += 1,
@@ -381,14 +447,21 @@ impl PolicyState {
         let current = self.heights.back().filter(|e| e["saved"] != true).cloned(); // the block being mined
         let now = now_f();
         let sum = |es: &[&Value], k: &str| es.iter().map(|e| e[k].as_u64().unwrap_or(0)).sum::<u64>();
-        let periods: Vec<Value> = [("24 hours", DAY), ("7 days", 7.0 * DAY), ("30 days", 30.0 * DAY)].iter().map(|(label, secs)| {
-            let es: Vec<&Value> = self.history.iter().filter(|e| e["at"].as_f64().unwrap_or(0.0) >= now - secs).collect();
-            let mut v = json!({"label": label, "seconds": secs, "blocks": es.len()});
-            for k in ["txs", "fees", "skipped", "fees_skipped", "watched", "fees_watched"] {
-                v[k] = json!(sum(&es, k));
-            }
-            v
-        }).collect();
+        let periods: Vec<Value> = [("24 hours", DAY), ("7 days", 7.0 * DAY), ("30 days", 30.0 * DAY)]
+            .iter()
+            .map(|(label, secs)| {
+                let es: Vec<&Value> = self
+                    .history
+                    .iter()
+                    .filter(|e| e["at"].as_f64().unwrap_or(0.0) >= now - secs)
+                    .collect();
+                let mut v = json!({"label": label, "seconds": secs, "blocks": es.len()});
+                for k in ["txs", "fees", "skipped", "fees_skipped", "watched", "fees_watched"] {
+                    v[k] = json!(sum(&es, k));
+                }
+                v
+            })
+            .collect();
         let mut totals = json!({"blocks": done.len(), "skipped": sum(&done, "skipped"), "fees_skipped": sum(&done, "fees_skipped"),
                                 "by_rule": {}, "watched": sum(&done, "watched"), "fees_watched": sum(&done, "fees_watched"),
                                 "watch_by_rule": {}});
@@ -480,8 +553,14 @@ impl Pool {
         std::fs::create_dir_all(&cfg.data_dir).ok();
         let state_path = format!("{}/state.json", cfg.data_dir);
         let (mut state, new_install) = load_state(&state_path);
-        for (k, d) in [("best_ever", json!({"diff": 0.0})), ("blocks", json!([])), ("accepted_total", json!(0)),
-                       ("overrides", json!({})), ("settings", json!({})), ("last_diff", json!({}))] {
+        for (k, d) in [
+            ("best_ever", json!({"diff": 0.0})),
+            ("blocks", json!([])),
+            ("accepted_total", json!(0)),
+            ("overrides", json!({})),
+            ("settings", json!({})),
+            ("last_diff", json!({})),
+        ] {
             if state.get(k).is_none() {
                 state[k] = d;
             }
@@ -498,7 +577,7 @@ impl Pool {
         Ok(Arc::new(Pool {
             guard: Mutex::new(StallGuard::new(events)),
             policy: Mutex::new(pstate),
-            readers: RwLock::new(Vec::new()), // filled by resolve_readers
+            readers: RwLock::new(Vec::new()),     // filled by resolve_readers
             devices: RwLock::new(HashMap::new()), // filled by devices::poll_loop
             rpc,
             jobs: RwLock::new(VecDeque::new()),
@@ -513,7 +592,11 @@ impl Pool {
             default: RwLock::new(default),
             conns: Mutex::new(HashMap::new()),
             workers: Mutex::new(HashMap::new()),
-            stats: Mutex::new(Stats { best: json!({"diff": 0.0}), proposal: json!({"ok": null}), ..Default::default() }),
+            stats: Mutex::new(Stats {
+                best: json!({"diff": 0.0}),
+                proposal: json!({"ok": null}),
+                ..Default::default()
+            }),
             state: Mutex::new(state),
             state_path,
             save: Mutex::new(None),
@@ -554,7 +637,7 @@ impl Pool {
     }
 
     fn is_current(&self, job: &Arc<Job>) -> bool {
-        self.current().map_or(false, |c| Arc::ptr_eq(&c, job))
+        self.current().is_some_and(|c| Arc::ptr_eq(&c, job))
     }
 
     pub fn tip(&self) -> String {
@@ -570,24 +653,35 @@ impl Pool {
     }
 
     pub fn refresh_s(&self) -> f64 {
-        self.setting("template_refresh_s").and_then(|v| v.as_f64()).unwrap_or(self.cfg.template_refresh_s)
+        self.setting("template_refresh_s")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(self.cfg.template_refresh_s)
     }
 
     pub fn empty_first_on(&self) -> bool {
-        self.setting("empty_first").and_then(|v| v.as_bool()).unwrap_or(self.cfg.empty_first)
+        self.setting("empty_first")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(self.cfg.empty_first)
     }
 
     pub fn stall_guard_s(&self) -> f64 {
-        self.setting("stall_guard_s").and_then(|v| v.as_f64()).unwrap_or(self.cfg.stall_guard_s)
+        self.setting("stall_guard_s")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(self.cfg.stall_guard_s)
     }
 
     pub fn empty_hold_s(&self) -> f64 {
-        self.setting("empty_hold_s").and_then(|v| v.as_f64()).unwrap_or(self.cfg.empty_hold_s).clamp(0.0, 40.0)
+        self.setting("empty_hold_s")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(self.cfg.empty_hold_s)
+            .clamp(0.0, 40.0)
     }
 
     /// The dashboard's "Always pay my address" switch.
     pub fn force_default(&self) -> bool {
-        self.setting("force_default_address").and_then(|v| v.as_bool()).unwrap_or(self.cfg.force_default_address)
+        self.setting("force_default_address")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(self.cfg.force_default_address)
     }
 
     /// Every miner pays the payout address: the switch is on and an address is set.
@@ -657,7 +751,9 @@ impl Pool {
         if let Some(v) = self.spk_cache.lock().0.get(address) {
             return known(v.clone());
         }
-        let Ok(r) = self.rpc.call("validateaddress", json!([address])).await else { return Lookup::NoAnswer };
+        let Ok(r) = self.rpc.call("validateaddress", json!([address])).await else {
+            return Lookup::NoAnswer;
+        };
         let spk = if r["isvalid"].as_bool() == Some(true) {
             r["scriptPubKey"].as_str().and_then(|s| hex::decode(s).ok())
         } else {
@@ -717,8 +813,10 @@ impl Pool {
         if workers > 0 {
             push_capped(&mut s.build_times, ms); // not the first job after a start
         }
-        s.recent.push_back(json!({"height": job.height, "at": at, "source": source, "v1_ms": ms, "workers": workers,
-                                  "empty": job.empty, "txs": job.tx_data.len(), "fees": job.fees}));
+        s.recent.push_back(
+            json!({"height": job.height, "at": at, "source": source, "v1_ms": ms, "workers": workers,
+                                  "empty": job.empty, "txs": job.tx_data.len(), "fees": job.fees}),
+        );
         while s.recent.len() > RECENT_BLOCKS {
             s.recent.pop_front();
         }
@@ -745,14 +843,14 @@ impl Pool {
             {
                 let mut st = self.tpl.lock().await;
                 let cur = self.current();
-                let empty = cur.as_ref().map_or(false, |j| j.empty);
+                let empty = cur.as_ref().is_some_and(|j| j.empty);
                 let holding = match &cur {
                     Some(j) if j.empty && !u.fill => j.created.elapsed().as_secs_f64() < self.empty_hold_s(),
                     _ => false,
                 };
                 let tip = self.tip();
-                let same_tip = u.tpl.as_ref().map_or(false, |t| prev_of(t) == tip)
-                    || u.new_tip.as_deref().map_or(false, |n| n == tip);
+                let same_tip =
+                    u.tpl.as_ref().is_some_and(|t| prev_of(t) == tip) || u.new_tip.as_deref().is_some_and(|n| n == tip);
                 if u.refresh && holding {
                     return Ok(()); // a routine refresh during the hold: the hold's end fetches its own template
                 }
@@ -779,7 +877,7 @@ impl Pool {
                 if u.fill {
                     if let Some(c) = &cur {
                         clean = true; // the hold is over: every miner leaves the empty job now
-                        if tpl.is_none() && st.held.as_ref().map_or(false, |h| prev_of(h) == c.prev_hex) {
+                        if tpl.is_none() && st.held.as_ref().is_some_and(|h| prev_of(h) == c.prev_hex) {
                             tpl = st.held.take();
                         }
                     }
@@ -792,11 +890,14 @@ impl Pool {
                 }
                 let mut tpl = tpl.unwrap();
                 if tpl.get("_ipc").is_some() && self.policy.lock().cfg["mode"] == "filter" {
-                    tpl = self.rpc.call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}])).await?;
+                    tpl = self
+                        .rpc
+                        .call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}]))
+                        .await?;
                 }
                 let prev = prev_of(&tpl);
                 new_block = prev != tip;
-                if !new_block && !u.fill && u.new_tip.as_deref().map_or(false, |n| n != prev) {
+                if !new_block && !u.fill && u.new_tip.as_deref().is_some_and(|n| n != prev) {
                     // the block this was for is not the node's best: a late signal for an earlier block (another
                     // signal already moved the miners past it), or our own block the node didn't take. The node's
                     // best is still the tip being mined, so there is nothing new to restart the miners for.
@@ -837,15 +938,22 @@ impl Pool {
                 let filtered = filtered_tpl.is_some();
                 let j = {
                     let mut cache = self.tx_cache.lock();
-                    let mut j = Job::new(&self.next_job_id(), filtered_tpl.as_ref().unwrap_or(&tpl),
-                                         self.cfg.coinbase_tag.as_bytes(), &mut cache)?;
+                    let mut j = Job::new(
+                        &self.next_job_id(),
+                        filtered_tpl.as_ref().unwrap_or(&tpl),
+                        self.cfg.coinbase_tag.as_bytes(),
+                        &mut cache,
+                    )?;
                     j.filtered = filtered;
                     Arc::new(j)
                 };
                 drop(filtered_tpl);
                 self.install(&j);
                 let workers = self.worker_count();
-                let _ = self.job_tx.send(NewJob { job: j.clone(), clean: clean || new_block });
+                let _ = self.job_tx.send(NewJob {
+                    job: j.clone(),
+                    clean: clean || new_block,
+                });
                 let ms = t0.elapsed().as_millis() as u64;
                 if new_block {
                     self.note_switch(&j, ms, workers, u.source.as_deref().unwrap_or("node"));
@@ -853,19 +961,48 @@ impl Pool {
                     self.note_filled(&j);
                 }
                 if new_block {
-                    log!("INFO", "new network block {} ({}), now mining {}{}", j.height - 1, j.prev_hex, j.height,
-                        u.source.as_ref().map(|s| format!(" (spotted by the {})", s)).unwrap_or_default());
+                    log!(
+                        "INFO",
+                        "new network block {} ({}), now mining {}{}",
+                        j.height - 1,
+                        j.prev_hex,
+                        j.height,
+                        u.source
+                            .as_ref()
+                            .map(|s| format!(" (spotted by the {})", s))
+                            .unwrap_or_default()
+                    );
                 }
                 let bytes: usize = j.tx_data.iter().map(|t| t.len()).sum();
-                log!("INFO", "{} job {} for block {}: {:.8} BTC, {} txs, {} bytes, fees {:.4} BTC (sent to {} workers in {} ms)",
-                    if new_block { "new-block" } else if filled { "full" } else { "updated" }, j.id, j.height,
-                    j.value as f64 / 1e8, j.tx_data.len(), commas(bytes as u64), j.fees as f64 / 1e8, workers, ms);
+                log!(
+                    "INFO",
+                    "{} job {} for block {}: {:.8} BTC, {} txs, {} bytes, fees {:.4} BTC (sent to {} workers in {} ms)",
+                    if new_block {
+                        "new-block"
+                    } else if filled {
+                        "full"
+                    } else {
+                        "updated"
+                    },
+                    j.id,
+                    j.height,
+                    j.value as f64 / 1e8,
+                    j.tx_data.len(),
+                    commas(bytes as u64),
+                    j.fees as f64 / 1e8,
+                    workers,
+                    ms
+                );
                 // only counting, so it runs after the miners already have the job
                 if mode == "watch" && tpl.get("_ipc").is_some() {
                     // an IPC template has no per-transaction fees: count from the node's getblocktemplate instead
                     let (me, prev, m2, cfg2) = (self.clone(), j.prev_hex.clone(), mode.clone(), pcfg.clone());
                     tokio::spawn(async move {
-                        if let Ok(t) = me.rpc.call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}])).await {
+                        if let Ok(t) = me
+                            .rpc
+                            .call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}]))
+                            .await
+                        {
                             if prev_of(&t) == prev {
                                 me.record_policy(policy::evaluate(&t, &cfg2, true), &m2, false);
                             }
@@ -934,7 +1071,9 @@ impl Pool {
                 if hdr["previousblockhash"].as_str() != Some(self.tip().as_str()) {
                     return Ok(None); // not the next block on top of ours: use the node's template
                 }
-                let Some(tpl) = empty_template(&hdr, cur.version, now_f(), &chain) else { return Ok(None) };
+                let Some(tpl) = empty_template(&hdr, cur.version, now_f(), &chain) else {
+                    return Ok(None);
+                };
                 tpl
             }
         };
@@ -948,13 +1087,36 @@ impl Pool {
         st.held_at = 0.0;
         self.install(&j);
         let workers = self.worker_count();
-        let _ = self.job_tx.send(NewJob { job: j.clone(), clean: true });
+        let _ = self.job_tx.send(NewJob {
+            job: j.clone(),
+            clean: true,
+        });
         let ms = t0.elapsed().as_millis() as u64;
         self.note_switch(&j, ms, workers, source);
-        log!("INFO", "new network block {} ({}), now mining {} (spotted by the {})", j.height - 1, j.prev_hex, j.height, source);
-        log!("INFO", "new-block job {} for block {}: empty (coinbase only, {:.8} BTC), sent to {} workers in {} ms{}; \
-                      the full template follows in {} s", j.id, j.height, j.value as f64 / 1e8, workers, ms,
-             if from_ipc.is_some() { " (block header from IPC)" } else { "" }, g3(self.empty_hold_s()));
+        log!(
+            "INFO",
+            "new network block {} ({}), now mining {} (spotted by the {})",
+            j.height - 1,
+            j.prev_hex,
+            j.height,
+            source
+        );
+        log!(
+            "INFO",
+            "new-block job {} for block {}: empty (coinbase only, {:.8} BTC), sent to {} workers in {} ms{}; \
+                      the full template follows in {} s",
+            j.id,
+            j.height,
+            j.value as f64 / 1e8,
+            workers,
+            ms,
+            if from_ipc.is_some() {
+                " (block header from IPC)"
+            } else {
+                ""
+            },
+            g3(self.empty_hold_s())
+        );
         Ok(Some(j))
     }
 
@@ -995,7 +1157,10 @@ impl Pool {
                 break;
             }
             if left > 2.0 {
-                if tokio::time::timeout(Duration::from_secs_f64(left - 2.0), job.hold_done.notified()).await.is_ok() {
+                if tokio::time::timeout(Duration::from_secs_f64(left - 2.0), job.hold_done.notified())
+                    .await
+                    .is_ok()
+                {
                     break; // the empty job failed its check: leave it now
                 }
                 continue;
@@ -1023,7 +1188,10 @@ impl Pool {
             if left <= 0.0 || !self.is_current(&job) {
                 break;
             }
-            if tokio::time::timeout(Duration::from_secs_f64(left), job.hold_done.notified()).await.is_ok() {
+            if tokio::time::timeout(Duration::from_secs_f64(left), job.hold_done.notified())
+                .await
+                .is_ok()
+            {
                 break;
             }
         }
@@ -1032,13 +1200,22 @@ impl Pool {
         }
         let mut tries = 0u32;
         loop {
-            let u = Upd { new_tip: Some(job.prev_hex.clone()), fill: true, ..Default::default() };
+            let u = Upd {
+                new_tip: Some(job.prev_hex.clone()),
+                fill: true,
+                ..Default::default()
+            };
             match self.update_template(u).await {
                 Ok(()) => break,
                 Err(e) => {
                     tries += 1;
-                    if tries <= 3 || tries % 30 == 0 {
-                        log!("WARNING", "full template after the empty one (try {}): {}; trying again in 2 s", tries, e);
+                    if tries <= 3 || tries.is_multiple_of(30) {
+                        log!(
+                            "WARNING",
+                            "full template after the empty one (try {}): {}; trying again in 2 s",
+                            tries,
+                            e
+                        );
                     }
                 }
             }
@@ -1062,7 +1239,13 @@ impl Pool {
             if self.empty_first_on() && self.empty_first(&bhash, src).await? {
                 return Ok(());
             }
-            self.update_template(Upd { clean: true, new_tip: Some(bhash.clone()), source: Some(src.into()), ..Default::default() }).await
+            self.update_template(Upd {
+                clean: true,
+                new_tip: Some(bhash.clone()),
+                source: Some(src.into()),
+                ..Default::default()
+            })
+            .await
         }
         .await;
         if let Err(e) = r {
@@ -1075,7 +1258,10 @@ impl Pool {
         let current: Vec<Vec<u8>> = {
             let w = self.workers.lock();
             let mut seen = HashSet::new();
-            w.values().map(|h| h.info.lock().spk.clone()).filter(|s| !s.is_empty() && seen.insert(s.clone())).collect()
+            w.values()
+                .map(|h| h.info.lock().spk.clone())
+                .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+                .collect()
         };
         let default = self.default.read().1.clone();
         let fresh: Option<Vec<u8>> = {
@@ -1097,7 +1283,11 @@ impl Pool {
         coinbase.extend(job.coinb2(&spk));
         let header = job.header(&coinbase, job.version, job.curtime, 0);
         let data = hex::encode(job.block(&header, &coinbase));
-        let res = match self.rpc.call_t("getblocktemplate", json!([{"mode": "proposal", "data": data}]), 60).await {
+        let res = match self
+            .rpc
+            .call_t("getblocktemplate", json!([{"mode": "proposal", "data": data}]), 60)
+            .await
+        {
             Ok(v) => v,
             Err(e) => json!(format!("rpc error: {}", e)),
         };
@@ -1120,20 +1310,41 @@ impl Pool {
             }
         }
         if ok {
-            log!("INFO", "block check OK for {} (job {}, {} txs) in {} ms", job.height, job.id, job.tx_data.len(), ms);
+            log!(
+                "INFO",
+                "block check OK for {} (job {}, {} txs) in {} ms",
+                job.height,
+                job.id,
+                job.tx_data.len(),
+                ms
+            );
             return;
         }
         log!("ERROR", "BLOCK PROPOSAL REJECTED at height {}: {}", job.height, res);
         if job.filtered {
-            log!("ERROR", "the filtered template for block {} failed the block check; mining the node's own template \
-                           for this block instead", job.height);
+            log!(
+                "ERROR",
+                "the filtered template for block {} failed the block check; mining the node's own template \
+                           for this block instead",
+                job.height
+            );
             self.policy.lock().fallback_height = Some(job.height);
             let me = self.clone();
             tokio::spawn(async move {
-                let _ = me.update_template(Upd { clean: true, check: true, ..Default::default() }).await;
+                let _ = me
+                    .update_template(Upd {
+                        clean: true,
+                        check: true,
+                        ..Default::default()
+                    })
+                    .await;
             });
         } else if job.empty {
-            log!("ERROR", "the empty template for block {} failed the block check; ending the hold", job.height);
+            log!(
+                "ERROR",
+                "the empty template for block {} failed the block check; ending the hold",
+                job.height
+            );
             job.hold_done.notify_one();
         }
     }
@@ -1144,7 +1355,10 @@ impl Pool {
     /// returned file is synced by the caller (in the background, so the block never waits for the disk).
     fn save_found(&self, entry: &Value, sync: bool) -> Option<std::fs::File> {
         let path = format!("{}/blocks_found.jsonl", self.cfg.data_dir);
-        let r = std::fs::OpenOptions::new().create(true).append(true).open(&path)
+        let r = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
             .and_then(|mut f| {
                 writeln!(f, "{}", entry)?;
                 if sync {
@@ -1163,13 +1377,28 @@ impl Pool {
 
     /// Save, then submit a found block: tries again for as long as the node can't be reached or is starting (see
     /// SUBMIT_TRIES); the node's own verdict ends it. A "duplicate" is checked against the node's chain.
-    pub async fn found_block(self: Arc<Self>, worker: String, ip: String, address: String, job: Arc<Job>,
-                             header: [u8; 80], coinbase: Vec<u8>, share_diff: f64) {
+    pub async fn found_block(
+        self: Arc<Self>,
+        worker: String,
+        ip: String,
+        address: String,
+        job: Arc<Job>,
+        header: [u8; 80],
+        coinbase: Vec<u8>,
+        share_diff: f64,
+    ) {
         let block_hex = hex::encode(job.block(&header, &coinbase));
         let mut h = sha256d(&header);
         h.reverse();
         let hash = hex::encode(h);
-        log!("CRITICAL", "BLOCK FOUND by {} ({}) at height {}: {}", worker, ip, job.height, hash);
+        log!(
+            "CRITICAL",
+            "BLOCK FOUND by {} ({}) at height {}: {}",
+            worker,
+            ip,
+            job.height,
+            hash
+        );
         let record = json!({"height": job.height, "hash": hash, "worker": worker, "ip": ip, "address": address,
                             "diff": share_diff, "value": job.value, "at": now_f()});
         let mut sending = record.clone();
@@ -1213,9 +1442,21 @@ impl Pool {
                     // every try at first, then about once a minute, later every 10 minutes
                     if attempt <= SUBMIT_TRIES || last_log.elapsed().as_secs_f64() >= if slow { 600.0 } else { 60.0 } {
                         last_log = Instant::now();
-                        log!("CRITICAL", "submitblock {}, try {} failed: {}; trying again until the node answers", hash, attempt, msg);
+                        log!(
+                            "CRITICAL",
+                            "submitblock {}, try {} failed: {}; trying again until the node answers",
+                            hash,
+                            attempt,
+                            msg
+                        );
                     }
-                    let gap = if attempt < SUBMIT_TRIES { SUBMIT_RETRY_S } else if slow { SUBMIT_IDLE_S } else { SUBMIT_SLOW_S };
+                    let gap = if attempt < SUBMIT_TRIES {
+                        SUBMIT_RETRY_S
+                    } else if slow {
+                        SUBMIT_IDLE_S
+                    } else {
+                        SUBMIT_SLOW_S
+                    };
                     tokio::time::sleep(Duration::from_secs_f64(gap)).await;
                 }
             }
@@ -1233,7 +1474,9 @@ impl Pool {
         let mut full = record.clone();
         full["hex"] = json!(block_hex);
         self.save_found(&full, true);
-        self.state.lock()["blocks"].as_array_mut().map(|b| b.push(record));
+        if let Some(b) = self.state.lock()["blocks"].as_array_mut() {
+            b.push(record)
+        }
         if let Err(e) = self.save_state() {
             log!("CRITICAL", "couldn't save the state after block {}: {}", hash, e);
         }
@@ -1244,7 +1487,12 @@ impl Pool {
             }
             // new_tip = our block: if the node's block signal takes the template lock first (it moves the tip inside
             // the lock; the check above runs outside it), this request sees that there and sends nothing
-            let u = Upd { clean: true, new_tip: Some(hash.to_string()), source: Some("our block".into()), ..Default::default() };
+            let u = Upd {
+                clean: true,
+                new_tip: Some(hash.to_string()),
+                source: Some("our block".into()),
+                ..Default::default()
+            };
             if let Err(e) = me.update_template(u).await {
                 log!("WARNING", "template after our block: {}", e);
             }
@@ -1267,33 +1515,59 @@ impl Pool {
                 Err(e) => {
                     let msg = e.to_string();
                     if msg.contains("RPC getblock error") && !msg.contains("-28") {
-                        log!("CRITICAL", "submitblock {}: the node already has it, but won't show it ({}): recorded as duplicate", hash, msg);
+                        log!(
+                            "CRITICAL",
+                            "submitblock {}: the node already has it, but won't show it ({}): recorded as duplicate",
+                            hash,
+                            msg
+                        );
                         return json!("duplicate");
                     }
-                    if last_log.map_or(true, |t| t.elapsed().as_secs_f64() >= 60.0) {
+                    if last_log.is_none_or(|t| t.elapsed().as_secs_f64() >= 60.0) {
                         last_log = Some(Instant::now());
-                        log!("CRITICAL", "submitblock {}: the node already has it; asking whether it is in its chain failed: {}; \
-                                          asking again until it answers", hash, msg);
+                        log!(
+                            "CRITICAL",
+                            "submitblock {}: the node already has it; asking whether it is in its chain failed: {}; \
+                                          asking again until it answers",
+                            hash,
+                            msg
+                        );
                     }
-                    let gap = if attempt < SUBMIT_TRIES { SUBMIT_RETRY_S } else { SUBMIT_SLOW_S };
+                    let gap = if attempt < SUBMIT_TRIES {
+                        SUBMIT_RETRY_S
+                    } else {
+                        SUBMIT_SLOW_S
+                    };
                     tokio::time::sleep(Duration::from_secs_f64(gap)).await;
                     continue;
                 }
             };
             return match b["confirmations"].as_i64() {
                 Some(c) if c >= 1 => {
-                    log!("CRITICAL", "submitblock {}: the node already had it{}, and it is in the node's chain", hash,
-                         if resent { " from an earlier try" } else { "" });
+                    log!(
+                        "CRITICAL",
+                        "submitblock {}: the node already had it{}, and it is in the node's chain",
+                        hash,
+                        if resent { " from an earlier try" } else { "" }
+                    );
                     Value::Null
                 }
                 Some(_) => {
-                    log!("CRITICAL", "submitblock {}: the node has it, but another block at this height is its tip (lost \
-                                      the race, unless the next block builds on it)", hash);
+                    log!(
+                        "CRITICAL",
+                        "submitblock {}: the node has it, but another block at this height is its tip (lost \
+                                      the race, unless the next block builds on it)",
+                        hash
+                    );
                     json!("inconclusive")
                 }
                 None => {
-                    log!("CRITICAL", "submitblock {}: getblock answered with no confirmation count, so it is not \
-                                      recorded as accepted", hash);
+                    log!(
+                        "CRITICAL",
+                        "submitblock {}: getblock answered with no confirmation count, so it is not \
+                                      recorded as accepted",
+                        hash
+                    );
                     json!("duplicate")
                 }
             };
@@ -1322,8 +1596,16 @@ impl Pool {
             now.sort();
             now.dedup();
             if now != last {
-                log!("INFO", "status page readers ({}): {}", self.cfg.web_readers.join(", "),
-                     if now.is_empty() { "none found".to_string() } else { now.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ") });
+                log!(
+                    "INFO",
+                    "status page readers ({}): {}",
+                    self.cfg.web_readers.join(", "),
+                    if now.is_empty() {
+                        "none found".to_string()
+                    } else {
+                        now.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ")
+                    }
+                );
                 *self.readers.write() = now.clone();
                 last = now;
             }
@@ -1336,15 +1618,25 @@ impl Pool {
     /// they aren't looked at again.
     async fn resume_unsent(self: Arc<Self>) {
         let path = format!("{}/blocks_found.jsonl", self.cfg.data_dir);
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
         let mut last: Vec<(String, Value)> = Vec::new(); // the latest entry per block hash, in file order
         for line in text.lines() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-            let Some(h) = v["hash"].as_str().map(String::from) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let Some(h) = v["hash"].as_str().map(String::from) else {
+                continue;
+            };
             last.retain(|(k, _)| *k != h);
             last.push((h, v));
         }
-        let unsent: Vec<Value> = last.into_iter().map(|(_, v)| v).filter(|v| v["result"] == json!("sending") && v["hex"].is_string()).collect();
+        let unsent: Vec<Value> = last
+            .into_iter()
+            .map(|(_, v)| v)
+            .filter(|v| v["result"] == json!("sending") && v["hex"].is_string())
+            .collect();
         if unsent.is_empty() {
             return;
         }
@@ -1355,17 +1647,27 @@ impl Pool {
             match self.rpc.call_t("getblockcount", json!([]), 10).await {
                 Ok(v) => break v.as_u64().unwrap_or(0),
                 Err(e) => {
-                    if said.map_or(true, |t| t.elapsed().as_secs_f64() >= 300.0) {
+                    if said.is_none_or(|t| t.elapsed().as_secs_f64() >= 300.0) {
                         said = Some(Instant::now());
-                        log!("CRITICAL", "{} saved block(s) were never answered by the node, and it can't be asked yet: {} \
-                                          (asking again every {} s)", unsent.len(), e, RESUME_RETRY_S);
+                        log!(
+                            "CRITICAL",
+                            "{} saved block(s) were never answered by the node, and it can't be asked yet: {} \
+                                          (asking again every {} s)",
+                            unsent.len(),
+                            e,
+                            RESUME_RETRY_S
+                        );
                     }
                     tokio::time::sleep(Duration::from_secs_f64(RESUME_RETRY_S)).await;
                 }
             }
         };
         if said.is_some() {
-            log!("CRITICAL", "the node answers again (block count {}): looking at the saved block(s) now", tip);
+            log!(
+                "CRITICAL",
+                "the node answers again (block count {}): looking at the saved block(s) now",
+                tip
+            );
         }
         for v in unsent {
             let height = v["height"].as_u64().unwrap_or(0);
@@ -1390,11 +1692,20 @@ impl Pool {
     }
     // ------------------------------------------------------------------ share statistics
 
-    fn log_share(s: &mut Stats, name: &str, diff: Option<f64>, share: Option<f64>, rejected: Option<&str>, block: bool) {
+    fn log_share(
+        s: &mut Stats,
+        name: &str,
+        diff: Option<f64>,
+        share: Option<f64>,
+        rejected: Option<&str>,
+        block: bool,
+    ) {
         s.share_seq += 1;
         let seq = s.share_seq;
-        s.share_log.push_back(json!({"seq": seq, "t": now_f(), "worker": name, "diff": diff, "share": share,
-                                     "rejected": rejected, "block": block}));
+        s.share_log.push_back(
+            json!({"seq": seq, "t": now_f(), "worker": name, "diff": diff, "share": share,
+                                     "rejected": rejected, "block": block}),
+        );
         while s.share_log.len() > 300 {
             s.share_log.pop_front();
         }
@@ -1406,8 +1717,12 @@ impl Pool {
 
     /// Readings from the last 24 h saved by an earlier run (so the chart survives restarts and updates).
     fn load_history(&self) {
-        let Ok(text) = std::fs::read_to_string(self.history_path()) else { return };
-        let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&text) else { return };
+        let Ok(text) = std::fs::read_to_string(self.history_path()) else {
+            return;
+        };
+        let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&text) else {
+            return;
+        };
         let cutoff = now_f() as u64 - 86400;
         let mut s = self.stats.lock();
         for r in rows {
@@ -1422,9 +1737,26 @@ impl Pool {
     fn save_history(&self) {
         let (body, wbody) = {
             let s = self.stats.lock();
-            (json!(s.history.iter().map(|(t, h, n)| json!([t, (h * 1000.0).round() / 1000.0, n])).collect::<Vec<_>>()).to_string(),
-             json!(s.worker_history.iter().map(|(k, q)| (k.clone(), json!(q.iter().map(|(t, h)| json!([t, (h * 10000.0).round() / 10000.0]))
-                 .collect::<Vec<_>>()))).collect::<Map<String, Value>>()).to_string())
+            (
+                json!(s
+                    .history
+                    .iter()
+                    .map(|(t, h, n)| json!([t, (h * 1000.0).round() / 1000.0, n]))
+                    .collect::<Vec<_>>())
+                .to_string(),
+                json!(s
+                    .worker_history
+                    .iter()
+                    .map(|(k, q)| (
+                        k.clone(),
+                        json!(q
+                            .iter()
+                            .map(|(t, h)| json!([t, (h * 10000.0).round() / 10000.0]))
+                            .collect::<Vec<_>>())
+                    ))
+                    .collect::<Map<String, Value>>())
+                .to_string(),
+            )
         };
         for (path, body) in [(self.history_path(), body), (self.worker_history_path(), wbody)] {
             let tmp = format!("{}.tmp", path);
@@ -1440,13 +1772,22 @@ impl Pool {
 
     /// Per-miner readings from the last 24 h saved by an earlier run.
     fn load_worker_history(&self) {
-        let Ok(text) = std::fs::read_to_string(self.worker_history_path()) else { return };
-        let Ok(Value::Object(m)) = serde_json::from_str::<Value>(&text) else { return };
+        let Ok(text) = std::fs::read_to_string(self.worker_history_path()) else {
+            return;
+        };
+        let Ok(Value::Object(m)) = serde_json::from_str::<Value>(&text) else {
+            return;
+        };
         let cutoff = now_f() as u64 - 86400;
         let mut s = self.stats.lock();
         for (name, rows) in m.into_iter().take(200) {
-            let q: VecDeque<(u64, f64)> = rows.as_array().into_iter().flatten()
-                .filter_map(|r| Some((r[0].as_u64()?, r[1].as_f64()?))).filter(|x| x.0 >= cutoff).collect();
+            let q: VecDeque<(u64, f64)> = rows
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| Some((r[0].as_u64()?, r[1].as_f64()?)))
+                .filter(|x| x.0 >= cutoff)
+                .collect();
             if !q.is_empty() {
                 s.worker_history.insert(name, q);
             }
@@ -1457,7 +1798,9 @@ impl Pool {
     pub fn history(&self, worker: Option<&str>) -> Value {
         let s = self.stats.lock();
         match worker {
-            Some(w) => json!({"worker": w, "history": s.worker_history.get(w).map(|q| q.iter().map(|(t, h)| json!([t, h])).collect::<Vec<_>>()).unwrap_or_default()}),
+            Some(w) => {
+                json!({"worker": w, "history": s.worker_history.get(w).map(|q| q.iter().map(|(t, h)| json!([t, h])).collect::<Vec<_>>()).unwrap_or_default()})
+            }
             None => json!({"history": s.history.iter().map(|(t, h, n)| json!([t, h, n])).collect::<Vec<_>>()}),
         }
     }
@@ -1468,7 +1811,7 @@ impl Pool {
             Self::log_share(&mut s, name, Some(credit), Some(share_diff), None, block);
             s.accepted += 1;
             s.shares.push_back((now, credit));
-            while s.shares.front().map_or(false, |x| x.0 < now - 3600.0) {
+            while s.shares.front().is_some_and(|x| x.0 < now - 3600.0) {
                 s.shares.pop_front();
             }
             if share_diff > s.best["diff"].as_f64().unwrap_or(0.0) {
@@ -1512,7 +1855,12 @@ impl Pool {
                         }
                     }
                     if best != self.tip() {
-                        let u = Upd { clean: true, new_tip: Some(best), source: Some("block poll".into()), ..Default::default() };
+                        let u = Upd {
+                            clean: true,
+                            new_tip: Some(best),
+                            source: Some("block poll".into()),
+                            ..Default::default()
+                        };
                         if let Err(e) = self.update_template(u).await {
                             log!("WARNING", "block watch: {}", e);
                             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1525,7 +1873,11 @@ impl Pool {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
             }
-            let ms = if self.zmq_up.load(Ordering::Relaxed) { 2000 } else { self.cfg.block_poll_ms };
+            let ms = if self.zmq_up.load(Ordering::Relaxed) {
+                2000
+            } else {
+                self.cfg.block_poll_ms
+            };
             tokio::time::sleep(Duration::from_millis(ms)).await;
         }
     }
@@ -1553,7 +1905,12 @@ impl Pool {
                 Ok(tpl) => {
                     lpid = tpl["longpollid"].as_str().map(String::from);
                     if prev_of(&tpl) != self.tip() {
-                        let u = Upd { clean: true, tpl: Some(tpl), source: Some("long-poll".into()), ..Default::default() };
+                        let u = Upd {
+                            clean: true,
+                            tpl: Some(tpl),
+                            source: Some("long-poll".into()),
+                            ..Default::default()
+                        };
                         if let Err(e) = self.update_template(u).await {
                             log!("WARNING", "block long-poll: {}", e);
                         }
@@ -1609,7 +1966,11 @@ impl Pool {
     pub async fn fetch_template(&self) -> Result<Value> {
         if let Some(ipc) = self.ipc.get() {
             let filter = self.policy.lock().cfg["mode"] == "filter";
-            let mut why = if filter { "the template policy filters (that needs each transaction's fee)" } else { "IPC isn't connected" };
+            let mut why = if filter {
+                "the template policy filters (that needs each transaction's fee)"
+            } else {
+                "IPC isn't connected"
+            };
             if !filter && ipc.up.load(Ordering::Relaxed) {
                 why = "the node didn't answer getbestblockhash";
                 if let Ok(best) = self.rpc.call_t("getbestblockhash", json!([]), 5).await {
@@ -1634,36 +1995,48 @@ impl Pool {
                         if now >= deadline {
                             break;
                         }
-                        let _ = tokio::time::timeout(deadline - now, ready).await; // a new IPC template, or the deadline
+                        let _ = tokio::time::timeout(deadline - now, ready).await;
+                        // a new IPC template, or the deadline
                     }
                 }
             }
             *self.tpl_fallback.lock() = Some((why, Instant::now()));
         }
         self.tpl_rpc.fetch_add(1, Ordering::Relaxed);
-        self.rpc.call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}])).await
+        self.rpc
+            .call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}]))
+            .await
     }
 
     async fn refresh_templates(self: Arc<Self>) {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let due = self.current().map_or(false, |j| j.created.elapsed().as_secs_f64() >= self.refresh_s());
+            let due = self
+                .current()
+                .is_some_and(|j| j.created.elapsed().as_secs_f64() >= self.refresh_s());
             if !due {
                 continue;
             }
             // during the empty hold the hold itself decides (no fetch); otherwise the node builds the template
             // first and the lock is only taken to send it out
-            let holding = self.current().map_or(false, |j| j.empty);
+            let holding = self.current().is_some_and(|j| j.empty);
             let r = if holding {
                 self.update_template(Upd::default()).await
             } else {
                 match self.fetch_template().await {
                     Ok(t) => {
-                        let stale = self.current().map_or(true, |j| j.created.elapsed().as_secs_f64() < self.refresh_s());
+                        let stale = self
+                            .current()
+                            .is_none_or(|j| j.created.elapsed().as_secs_f64() < self.refresh_s());
                         if stale {
                             continue; // a newer job went out while the node was building this one
                         }
-                        self.update_template(Upd { tpl: Some(t), refresh: true, ..Default::default() }).await
+                        self.update_template(Upd {
+                            tpl: Some(t),
+                            refresh: true,
+                            ..Default::default()
+                        })
+                        .await
                     }
                     Err(e) => Err(e),
                 }
@@ -1709,7 +2082,7 @@ impl Pool {
             tokio::time::sleep(Duration::from_secs(15)).await;
             n += 1;
             let now = now_f();
-            if n % 4 == 0 {
+            if n.is_multiple_of(4) {
                 trim_memory();
                 {
                     let workers = self.worker_count();
@@ -1721,12 +2094,13 @@ impl Pool {
                             continue;
                         }
                         let since = (now - i.connected).max(60.0);
-                        *per.entry(i.name.clone()).or_default() += hashrate(i.shares.iter(), 300f64.min(since), now) / 1e12;
+                        *per.entry(i.name.clone()).or_default() +=
+                            hashrate(i.shares.iter(), 300f64.min(since), now) / 1e12;
                     }
                     let mut s = self.stats.lock();
                     let th = hashrate(s.shares.iter(), 300f64.min((now - self.started).max(60.0)), now) / 1e12;
                     s.history.push_back((now as u64, th, workers));
-                    while s.history.front().map_or(false, |x| x.0 + 86400 < now as u64) {
+                    while s.history.front().is_some_and(|x| x.0 + 86400 < now as u64) {
                         s.history.pop_front();
                     }
                     for (name, th) in per {
@@ -1735,13 +2109,13 @@ impl Pool {
                         }
                     }
                     for q in s.worker_history.values_mut() {
-                        while q.front().map_or(false, |x| x.0 + 86400 < now as u64) {
+                        while q.front().is_some_and(|x| x.0 + 86400 < now as u64) {
                             q.pop_front();
                         }
                     }
                     s.worker_history.retain(|_, q| !q.is_empty());
                 }
-                if n % 40 == 0 {
+                if n.is_multiple_of(40) {
                     self.save_history(); // every 10 minutes
                 }
                 self.remember_diffs(now);
@@ -1749,7 +2123,7 @@ impl Pool {
                     log!("WARNING", "couldn't save the state: {}", e);
                 }
             }
-            if n % 20 == 0 {
+            if n.is_multiple_of(20) {
                 self.log_stats(now);
             }
         }
@@ -1757,12 +2131,21 @@ impl Pool {
 
     /// Keep each settled miner's automatic difficulty, so it starts there after a restart.
     fn remember_diffs(&self, now: f64) {
-        let settled: Vec<(String, f64)> = self.workers.lock().values()
+        let settled: Vec<(String, f64)> = self
+            .workers
+            .lock()
+            .values()
             .map(|h| {
                 let i = h.info.lock();
-                (i.name.clone(), i.diff, now - i.connected > 180.0 && now - i.last_share < 60.0)
+                (
+                    i.name.clone(),
+                    i.diff,
+                    now - i.connected > 180.0 && now - i.last_share < 60.0,
+                )
             })
-            .filter(|x| x.2).map(|x| (x.0, x.1)).collect();
+            .filter(|x| x.2)
+            .map(|x| (x.0, x.1))
+            .collect();
         let mut st = self.state.lock();
         for (name, diff) in settled {
             if st["overrides"].get(&name).and_then(|o| o.get("diff")).is_none() {
@@ -1778,9 +2161,20 @@ impl Pool {
         let accepted = s.accepted - s.stats_mark.0;
         let rejected = rejected_total - s.stats_mark.1;
         let th = hashrate(s.shares.iter(), 300f64.min((now - self.started).max(60.0)), now) / 1e12;
-        let best = if s.window_best.0 > 0.0 { format!(", best {} ({})", fmt_diff(s.window_best.0), s.window_best.1) } else { String::new() };
-        log!("INFO", "stats: {} workers, {:.1} TH/s (5 min), {} shares accepted, {} rejected in 5 min{}",
-            workers, th, commas(accepted), rejected, best);
+        let best = if s.window_best.0 > 0.0 {
+            format!(", best {} ({})", fmt_diff(s.window_best.0), s.window_best.1)
+        } else {
+            String::new()
+        };
+        log!(
+            "INFO",
+            "stats: {} workers, {:.1} TH/s (5 min), {} shares accepted, {} rejected in 5 min{}",
+            workers,
+            th,
+            commas(accepted),
+            rejected,
+            best
+        );
         s.stats_mark = (s.accepted, rejected_total);
         s.window_best = (0.0, String::new());
     }
@@ -1791,7 +2185,7 @@ impl Pool {
         let mut last_bak = self.save.lock();
         let body = self.state.lock().to_string();
         write_synced(&self.state_path, &body)?;
-        if last_bak.map_or(true, |t| t.elapsed() >= Duration::from_secs(600)) {
+        if last_bak.is_none_or(|t| t.elapsed() >= Duration::from_secs(600)) {
             write_synced(&format!("{}.bak", self.state_path), &body)?;
             *last_bak = Some(Instant::now());
         }
@@ -1814,9 +2208,18 @@ impl Pool {
             let waited = t0.elapsed().as_secs_f64();
             if said < 0.0 || waited - said >= 300.0 {
                 said = waited;
-                let why = if err.contains("\"code\":-28") { "the node is still starting".to_string() } else { err.chars().take(120).collect() };
+                let why = if err.contains("\"code\":-28") {
+                    "the node is still starting".to_string()
+                } else {
+                    err.chars().take(120).collect()
+                };
                 if waited >= 900.0 {
-                    log!("ERROR", "still waiting for the node after {} min: {}", (waited / 60.0).round(), why);
+                    log!(
+                        "ERROR",
+                        "still waiting for the node after {} min: {}",
+                        (waited / 60.0).round(),
+                        why
+                    );
                 } else {
                     log!("WARNING", "waiting for the node: {}", why);
                 }
@@ -1826,17 +2229,36 @@ impl Pool {
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
-        if let Some(saved) = self.setting("default_address").and_then(|v| v.as_str().map(String::from)) {
+        if let Some(saved) = self
+            .setting("default_address")
+            .and_then(|v| v.as_str().map(String::from))
+        {
             self.default.write().0 = saved; // set on the dashboard; wins over the environment
         }
         let address = self.default_address();
-        let spk = if address.is_empty() { None } else { self.script_for(&address).await };
+        let spk = if address.is_empty() {
+            None
+        } else {
+            self.script_for(&address).await
+        };
         if spk.is_none() {
-            log!("WARNING", "no payout address set yet ({}): until one is, only miners with a Bitcoin address in \
-                             their username can connect", if address.is_empty() { "none given" } else { "the node says it isn't valid" });
+            log!(
+                "WARNING",
+                "no payout address set yet ({}): until one is, only miners with a Bitcoin address in \
+                             their username can connect",
+                if address.is_empty() {
+                    "none given"
+                } else {
+                    "the node says it isn't valid"
+                }
+            );
         }
         self.default.write().1 = spk;
-        *self.chain.write() = self.rpc.call("getblockchaininfo", json!([])).await.ok()
+        *self.chain.write() = self
+            .rpc
+            .call("getblockchaininfo", json!([]))
+            .await
+            .ok()
             .and_then(|i| i["chain"].as_str().map(String::from)); // empty block first only once we know it's mainnet
         if !self.cfg.ipc_socket.is_empty() {
             let chain = self.chain.read().clone().unwrap_or_else(|| "main".to_string());
@@ -1850,14 +2272,19 @@ impl Pool {
                     tokio::spawn(me.clone().on_block_signal_from(h, "node's IPC"));
                 }
             });
-            for _ in 0..30 {  // up to 3 s for the first IPC template, so the first job can use it
+            for _ in 0..30 {
+                // up to 3 s for the first IPC template, so the first job can use it
                 if ipc.latest.lock().is_some() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
-        self.update_template(Upd { clean: true, ..Default::default() }).await?;
+        self.update_template(Upd {
+            clean: true,
+            ..Default::default()
+        })
+        .await?;
         if !self.cfg.zmq_hashblock.is_empty() {
             tokio::spawn(self.clone().zmq_loop());
         }
@@ -1897,13 +2324,17 @@ impl Pool {
             let info = match self.rpc.call_t("getblockchaininfo", json!([]), 10).await {
                 Ok(i) => i,
                 Err(e) => {
-                    if !e.to_string().contains("\"code\":-28") { // -28: the node is still starting up
+                    if !e.to_string().contains("\"code\":-28") {
+                        // -28: the node is still starting up
                         log!("WARNING", "stall guard: {}", e);
                     }
                     continue;
                 }
             };
-            let (blocks, headers) = (info["blocks"].as_u64().unwrap_or(0), info["headers"].as_u64().unwrap_or(0));
+            let (blocks, headers) = (
+                info["blocks"].as_u64().unwrap_or(0),
+                info["headers"].as_u64().unwrap_or(0),
+            );
             let ibd = info["initialblockdownload"].as_bool().unwrap_or(false);
             let peers = if headers > blocks {
                 match self.rpc.call_t("getpeerinfo", json!([]), 10).await {
@@ -1923,10 +2354,19 @@ impl Pool {
             }
             for (id, desc) in &targets {
                 match self.rpc.call_t("disconnectnode", json!(["", id]), 10).await {
-                    Ok(_) => log!("WARNING", "stall guard: block {} was announced over {:.0} s ago but {} still hasn't sent it; \
-                                              disconnected it so the node gets the block from another peer", blocks + 1, limit, desc),
-                    Err(e) if e.to_string().contains("\"code\":-29") =>
-                        log!("INFO", "stall guard: {} was already disconnected (Solo45's guard on the same node, or it left)", desc),
+                    Ok(_) => log!(
+                        "WARNING",
+                        "stall guard: block {} was announced over {:.0} s ago but {} still hasn't sent it; \
+                                              disconnected it so the node gets the block from another peer",
+                        blocks + 1,
+                        limit,
+                        desc
+                    ),
+                    Err(e) if e.to_string().contains("\"code\":-29") => log!(
+                        "INFO",
+                        "stall guard: {} was already disconnected (Solo45's guard on the same node, or it left)",
+                        desc
+                    ),
                     Err(e) => log!("WARNING", "stall guard: couldn't disconnect {}: {}", desc, e),
                 }
             }
@@ -1993,7 +2433,11 @@ impl Pool {
                 w["override"] = self.override_for(w["name"].as_str().unwrap_or(""));
                 // several miners behind one address (a proxy): its readings would be the proxy's, so show none
                 let ip = w["ip"].as_str().unwrap_or("").to_string();
-                w["device"] = if per_ip.get(&ip) == Some(&1) { dev.get(&ip).cloned().unwrap_or(Value::Null) } else { Value::Null };
+                w["device"] = if per_ip.get(&ip) == Some(&1) {
+                    dev.get(&ip).cloned().unwrap_or(Value::Null)
+                } else {
+                    Value::Null
+                };
             }
         }
         let s = self.stats.lock();
@@ -2004,7 +2448,10 @@ impl Pool {
             let g = self.guard.lock();
             g.events[g.events.len().saturating_sub(10)..].to_vec()
         };
-        let stall_s = settings.get("stall_guard_s").and_then(|v| v.as_f64()).unwrap_or(self.cfg.stall_guard_s);
+        let stall_s = settings
+            .get("stall_guard_s")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(self.cfg.stall_guard_s);
         let policy_view = self.policy_view();
         json!({
             "now": now, "uptime": up, "engine": "solo45-core", "version": env!("CARGO_PKG_VERSION"),
@@ -2016,7 +2463,7 @@ impl Pool {
                 "reward": job.as_ref().map_or(0, |j| j.value),
                 "network_diff": job.as_ref().map_or(0.0, |j| target_diff(&j.target)),
                 "template_age": job.as_ref().map(|j| j.created.elapsed().as_secs_f64()),
-                "empty_job": job.as_ref().map_or(false, |j| j.empty),
+                "empty_job": job.as_ref().is_some_and(|j| j.empty),
                 "hashrate_5m": hashrate(s.shares.iter(), s5, now),
                 "hashrate_1h": hashrate(s.shares.iter(), s1h, now),
                 "accepted": s.accepted,
@@ -2082,7 +2529,10 @@ impl Pool {
             (Some(None), _) | (None, Some(None)) => return (400, json!({"error": "bad request"})),
             (Some(Some(d)), _) => {
                 if !(self.cfg.min_diff <= d && d <= MAX_DIFF) {
-                    return (400, json!({"error": format!("diff must be between {} and 1e9", g3(self.cfg.min_diff))}));
+                    return (
+                        400,
+                        json!({"error": format!("diff must be between {} and 1e9", g3(self.cfg.min_diff))}),
+                    );
                 }
                 json!({"diff": d})
             }
@@ -2096,7 +2546,7 @@ impl Pool {
         };
         {
             let mut st = self.state.lock();
-            if ov.as_object().map_or(true, |o| o.is_empty()) {
+            if ov.as_object().is_none_or(|o| o.is_empty()) {
                 st["overrides"].as_object_mut().map(|o| o.remove(&name));
             } else {
                 st["overrides"][&name] = ov.clone();
@@ -2109,21 +2559,39 @@ impl Pool {
                 (i.name == name, i.diff)
             };
             if same {
-                let _ = h.ctl.send(Ctl::SetDiff(ov.get("diff").and_then(|d| d.as_f64()).unwrap_or(diff)));
+                let _ = h
+                    .ctl
+                    .send(Ctl::SetDiff(ov.get("diff").and_then(|d| d.as_f64()).unwrap_or(diff)));
             }
         }
-        log!("INFO", "settings for {}: {}", name, if ov.as_object().map_or(true, |o| o.is_empty()) { "automatic".to_string() } else { ov.to_string() });
+        log!(
+            "INFO",
+            "settings for {}: {}",
+            name,
+            if ov.as_object().is_none_or(|o| o.is_empty()) {
+                "automatic".to_string()
+            } else {
+                ov.to_string()
+            }
+        );
         (200, json!({"ok": true, "name": name, "override": ov}))
     }
 
     /// Pool-wide settings from the dashboard; they take effect at once.
     pub async fn set_settings(self: &Arc<Self>, data: &Value) -> (u16, Value) {
-        let keys = ["template_refresh_s", "stall_guard_s", "force_default_address", "empty_first", "empty_hold_s", "electricity_usd_kwh"];
+        let keys = [
+            "template_refresh_s",
+            "stall_guard_s",
+            "force_default_address",
+            "empty_first",
+            "empty_hold_s",
+            "electricity_usd_kwh",
+        ];
         if !keys.iter().any(|k| data.get(*k).is_some()) {
             return (400, json!({"error": "nothing to change"}));
         }
         for k in ["force_default_address", "empty_first"] {
-            if data.get(k).map_or(false, |v| !v.is_boolean()) {
+            if data.get(k).is_some_and(|v| !v.is_boolean()) {
                 return (400, json!({"error": format!("{} must be true or false", k)}));
             }
         }
@@ -2137,22 +2605,40 @@ impl Pool {
         if let Some(r) = num("template_refresh_s") {
             match r {
                 Some(r) if (1.0..=120.0).contains(&r) => {}
-                _ => return (400, json!({"error": "the job update interval must be between 1 and 120 seconds"})),
+                _ => {
+                    return (
+                        400,
+                        json!({"error": "the job update interval must be between 1 and 120 seconds"}),
+                    )
+                }
             }
         }
         if let Some(g) = num("stall_guard_s") {
             match g {
                 Some(g) if g == 0.0 || (20.0..=600.0).contains(&g) => {}
-                _ => return (400, json!({"error": "the stall guard must be 20 to 600 seconds, or 0 for off"})),
+                _ => {
+                    return (
+                        400,
+                        json!({"error": "the stall guard must be 20 to 600 seconds, or 0 for off"}),
+                    )
+                }
             }
         }
         if let Some(e) = num("electricity_usd_kwh") {
             match e {
                 Some(e) if (0.0..=2.0).contains(&e) => {}
-                _ => return (400, json!({"error": "the electricity price must be 0 to 2 dollars per kWh"})),
+                _ => {
+                    return (
+                        400,
+                        json!({"error": "the electricity price must be 0 to 2 dollars per kWh"}),
+                    )
+                }
             }
         }
-        let repay = data.get("force_default_address").and_then(|v| v.as_bool()).map_or(false, |f| f != self.force_default());
+        let repay = data
+            .get("force_default_address")
+            .and_then(|v| v.as_bool())
+            .is_some_and(|f| f != self.force_default());
         {
             let mut st = self.state.lock();
             for k in keys {
@@ -2166,9 +2652,12 @@ impl Pool {
             self.repay_workers().await;
         }
         let _ = self.save_state();
-        (200, json!({"ok": true, "template_refresh_s": self.refresh_s(), "force_default_address": self.force_default(),
+        (
+            200,
+            json!({"ok": true, "template_refresh_s": self.refresh_s(), "force_default_address": self.force_default(),
                      "empty_first": self.empty_first_on(), "empty_hold_s": self.empty_hold_s(),
-                     "stall_guard_s": self.stall_guard_s(), "electricity_usd_kwh": self.setting("electricity_usd_kwh")}))
+                     "stall_guard_s": self.stall_guard_s(), "electricity_usd_kwh": self.setting("electricity_usd_kwh")}),
+        )
     }
 
     /// Keep what the policy did to this template (the latest per block), and log it (pool.py's record_policy).
@@ -2191,24 +2680,59 @@ impl Pool {
             p.heights.pop_front(); // about a day of blocks
         }
         drop(p);
-        let why = |by: &Value| by.as_object().into_iter().flatten()
-            .map(|(k, v)| format!("{} {}", k, v["txs"])).collect::<Vec<_>>().join(", ");
+        let why = |by: &Value| {
+            by.as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| format!("{} {}", k, v["txs"]))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let text = if r.skipped() > 0 {
-            let mut t = format!("{} {} of {} txs for block {}, {} sats in fees ({})",
-                                if filtered { "skipped" } else { "would skip" }, r.skipped(), r.txs, r.height,
-                                commas(r.fees_skipped), why(&r.by_rule));
+            let mut t = format!(
+                "{} {} of {} txs for block {}, {} sats in fees ({})",
+                if filtered { "skipped" } else { "would skip" },
+                r.skipped(),
+                r.txs,
+                r.height,
+                commas(r.fees_skipped),
+                why(&r.by_rule)
+            );
             if r.watched > 0 {
-                t += &format!("; watch rules would also skip {} txs, {} sats ({})", r.watched, commas(r.fees_watched), why(&r.watch_by_rule));
+                t += &format!(
+                    "; watch rules would also skip {} txs, {} sats ({})",
+                    r.watched,
+                    commas(r.fees_watched),
+                    why(&r.watch_by_rule)
+                );
             }
             t
         } else if r.watched > 0 {
-            format!("would skip {} of {} txs for block {}, {} sats in fees ({})", r.watched, r.txs, r.height,
-                    commas(r.fees_watched), why(&r.watch_by_rule))
+            format!(
+                "would skip {} of {} txs for block {}, {} sats in fees ({})",
+                r.watched,
+                r.txs,
+                r.height,
+                commas(r.fees_watched),
+                why(&r.watch_by_rule)
+            )
         } else {
             return;
         };
-        log!("INFO", "policy ({}): {}", if filtered { "filtering" } else if mode == "watch" { "watch-only" }
-                                        else if r.skipped() > 0 { "fallback" } else { "watch rules" }, text);
+        log!(
+            "INFO",
+            "policy ({}): {}",
+            if filtered {
+                "filtering"
+            } else if mode == "watch" {
+                "watch-only"
+            } else if r.skipped() > 0 {
+                "fallback"
+            } else {
+                "watch rules"
+            },
+            text
+        );
     }
 
     pub fn policy_view(&self) -> Value {
@@ -2227,17 +2751,35 @@ impl Pool {
         self.policy.lock().cfg = cfg.clone();
         self.state.lock()["policy"] = cfg.clone();
         let _ = self.save_state();
-        let states: Vec<(String, &str)> = cfg["rules"].as_object().into_iter().flatten()
-            .map(|(k, v)| (k.clone(), policy::rule_state(v))).collect();
+        let states: Vec<(String, &str)> = cfg["rules"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.clone(), policy::rule_state(v)))
+            .collect();
         let list = |s: &str| {
             let v: Vec<&str> = states.iter().filter(|x| x.1 == s).map(|x| x.0.as_str()).collect();
-            if v.is_empty() { "none".to_string() } else { v.join(", ") }
+            if v.is_empty() {
+                "none".to_string()
+            } else {
+                v.join(", ")
+            }
         };
-        log!("INFO", "template policy: mode {}, filter: {}, watch only: {}", cfg["mode"].as_str().unwrap_or("?"),
-             list("filter"), list("watch"));
+        log!(
+            "INFO",
+            "template policy: mode {}, filter: {}, watch only: {}",
+            cfg["mode"].as_str().unwrap_or("?"),
+            list("filter"),
+            list("watch")
+        );
         let me = self.clone();
         tokio::spawn(async move {
-            let _ = me.update_template(Upd { check: true, ..Default::default() }).await; // apply it to the next job right away, checked
+            let _ = me
+                .update_template(Upd {
+                    check: true,
+                    ..Default::default()
+                })
+                .await; // apply it to the next job right away, checked
         });
         let mut v = self.policy_view();
         v["ok"] = json!(true);
@@ -2252,7 +2794,11 @@ impl Pool {
             if code == 200 {
                 done.push(label);
             } else {
-                errors.push(format!("{}: {}", label, reply["error"].as_str().map(String::from).unwrap_or(code.to_string())));
+                errors.push(format!(
+                    "{}: {}",
+                    label,
+                    reply["error"].as_str().map(String::from).unwrap_or(code.to_string())
+                ));
             }
         };
         let s = &data["settings"];
@@ -2260,13 +2806,23 @@ impl Pool {
             step("payout address".into(), self.set_payout(&json!({"address": a})).await);
         }
         let mut ps = Map::new();
-        for k in ["template_refresh_s", "stall_guard_s", "force_default_address", "empty_first", "empty_hold_s", "electricity_usd_kwh"] {
+        for k in [
+            "template_refresh_s",
+            "stall_guard_s",
+            "force_default_address",
+            "empty_first",
+            "empty_hold_s",
+            "electricity_usd_kwh",
+        ] {
             if let Some(v) = s.get(k) {
                 ps.insert(k.into(), v.clone());
             }
         }
         if !ps.is_empty() {
-            step("job timing, stall guard, payout switch and empty block first".into(), self.set_settings(&Value::Object(ps)).await);
+            step(
+                "job timing, stall guard, payout switch and empty block first".into(),
+                self.set_settings(&Value::Object(ps)).await,
+            );
         }
         let mut miners = 0;
         for (name, o) in data["overrides"].as_object().into_iter().flatten() {
@@ -2282,7 +2838,14 @@ impl Pool {
             }
         }
         if miners > 0 {
-            step(format!("difficulty settings for {} miner{}", miners, if miners == 1 { "" } else { "s" }), (200, json!({})));
+            step(
+                format!(
+                    "difficulty settings for {} miner{}",
+                    miners,
+                    if miners == 1 { "" } else { "s" }
+                ),
+                (200, json!({})),
+            );
         }
         if data["policy"].is_object() {
             step("template policy".into(), self.set_policy(&data["policy"]).await);
@@ -2291,7 +2854,9 @@ impl Pool {
         {
             let mut st = self.state.lock();
             for (name, v) in data["last_diff"].as_object().into_iter().flatten() {
-                let (Some(diff), Some(at)) = (v[0].as_f64(), v[1].as_f64()) else { continue };
+                let (Some(diff), Some(at)) = (v[0].as_f64(), v[1].as_f64()) else {
+                    continue;
+                };
                 if (self.cfg.min_diff..=MAX_DIFF).contains(&diff) {
                     let name: String = name.chars().take(64).collect();
                     st["last_diff"][name] = json!([diff, at]);
@@ -2300,18 +2865,41 @@ impl Pool {
             }
         }
         if kept > 0 {
-            done.push(format!("remembered difficulty for {} miner{}", kept, if kept == 1 { "" } else { "s" }));
+            done.push(format!(
+                "remembered difficulty for {} miner{}",
+                kept,
+                if kept == 1 { "" } else { "s" }
+            ));
         }
         let _ = self.save_state();
-        log!("INFO", "settings restored from a backup: {}{}", if done.is_empty() { "nothing".into() } else { done.join(", ") },
-             if errors.is_empty() { String::new() } else { format!("; problems: {}", errors.join("; ")) });
-        (200, json!({"ok": errors.is_empty(), "restored": done, "errors": errors}))
+        log!(
+            "INFO",
+            "settings restored from a backup: {}{}",
+            if done.is_empty() {
+                "nothing".into()
+            } else {
+                done.join(", ")
+            },
+            if errors.is_empty() {
+                String::new()
+            } else {
+                format!("; problems: {}", errors.join("; "))
+            }
+        );
+        (
+            200,
+            json!({"ok": errors.is_empty(), "restored": done, "errors": errors}),
+        )
     }
 
     /// Point connected miners at the address they should pay now; they get it with a fresh job.
     async fn repay_workers(self: &Arc<Self>) {
-        let list: Vec<(Arc<Mutex<WorkerInfo>>, String)> = self.workers.lock().values()
-            .map(|h| (h.info.clone(), h.info.lock().user.clone())).collect();
+        let list: Vec<(Arc<Mutex<WorkerInfo>>, String)> = self
+            .workers
+            .lock()
+            .values()
+            .map(|h| (h.info.clone(), h.info.lock().user.clone()))
+            .collect();
         let mut changed = 0;
         for (info, user) in list {
             // a miner whose own address the node can't check right now keeps what it pays
@@ -2325,10 +2913,21 @@ impl Pool {
             }
         }
         if changed > 0 {
-            log!("INFO", "{} miner{} now pay a different address", changed, if changed == 1 { "" } else { "s" });
+            log!(
+                "INFO",
+                "{} miner{} now pay a different address",
+                changed,
+                if changed == 1 { "" } else { "s" }
+            );
             let me = self.clone();
             tokio::spawn(async move {
-                let _ = me.update_template(Upd { clean: true, check: true, ..Default::default() }).await;
+                let _ = me
+                    .update_template(Upd {
+                        clean: true,
+                        check: true,
+                        ..Default::default()
+                    })
+                    .await;
             });
         }
     }
@@ -2336,9 +2935,16 @@ impl Pool {
     /// The payout address for miners that don't put their own address in the username.
     pub async fn set_payout(self: &Arc<Self>, data: &Value) -> (u16, Value) {
         let address = data["address"].as_str().unwrap_or("").trim().to_string();
-        let spk = if address.is_empty() { None } else { self.script_for(&address).await };
+        let spk = if address.is_empty() {
+            None
+        } else {
+            self.script_for(&address).await
+        };
         let Some(spk) = spk else {
-            return (400, json!({"error": "your node says that isn't a valid Bitcoin address"}));
+            return (
+                400,
+                json!({"error": "your node says that isn't a valid Bitcoin address"}),
+            );
         };
         let old = std::mem::replace(&mut *self.default.write(), (address.clone(), Some(spk.clone()))).0;
         self.state.lock()["settings"]["default_address"] = json!(address);
@@ -2354,7 +2960,13 @@ impl Pool {
         log!("INFO", "payout address set to {}", address);
         let me = self.clone();
         tokio::spawn(async move {
-            let _ = me.update_template(Upd { clean: true, check: true, ..Default::default() }).await;
+            let _ = me
+                .update_template(Upd {
+                    clean: true,
+                    check: true,
+                    ..Default::default()
+                })
+                .await;
         });
         (200, json!({"ok": true, "address": address}))
     }
@@ -2401,22 +3013,50 @@ mod tests {
         // the blocks just before and after them are fine
         for h in [2016u64 * 485 - 3, 2016 * 485] {
             let hdr4 = json!({"height": h, "hash": "00", "bits": "17023a04", "mediantime": 1});
-            assert!(empty_template(&hdr4, 0x20000000, 0.0, "main").is_some(), "block {}", h + 1);
+            assert!(
+                empty_template(&hdr4, 0x20000000, 0.0, "main").is_some(),
+                "block {}",
+                h + 1
+            );
         }
         // regtest: also the edges of a 144-block period (BIP-54 builds); mainnet ignores those
-        for (h, ok) in [(285u64, true), (286, false), (287, false), (288, true), (2016 * 2 - 2, false)] {
+        for (h, ok) in [
+            (285u64, true),
+            (286, false),
+            (287, false),
+            (288, true),
+            (2016 * 2 - 2, false),
+        ] {
             let hdr5 = json!({"height": h, "hash": "00", "bits": "207fffff", "mediantime": 1});
-            assert_eq!(empty_template(&hdr5, 0x20000000, 0.0, "regtest").is_some(), ok, "regtest block {}", h + 1);
-            assert!(empty_template(&hdr5, 0x20000000, 0.0, "main").is_some() || h == 2016 * 2 - 2, "main block {}", h + 1);
+            assert_eq!(
+                empty_template(&hdr5, 0x20000000, 0.0, "regtest").is_some(),
+                ok,
+                "regtest block {}",
+                h + 1
+            );
+            assert!(
+                empty_template(&hdr5, 0x20000000, 0.0, "main").is_some() || h == 2016 * 2 - 2,
+                "main block {}",
+                h + 1
+            );
         }
     }
 
     #[test]
     fn state_file_falls_back_on_its_backup() {
-        let dir = std::env::temp_dir().join(format!("s45-state-test-{}-{}", std::process::id(), (now_f() * 1e6) as u64));
+        let dir = std::env::temp_dir().join(format!(
+            "s45-state-test-{}-{}",
+            std::process::id(),
+            (now_f() * 1e6) as u64
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("state.json").to_string_lossy().into_owned();
-        let bad_copies = || std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".bad-")).count();
+        let bad_copies = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".bad-"))
+                .count()
+        };
         // nothing saved yet: a new install
         let (v, new) = load_state(&path);
         assert!(new && v == json!({}));

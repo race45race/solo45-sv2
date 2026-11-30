@@ -31,7 +31,9 @@ pub const GBT_RULES: [&str; 3] = ["segwit", "signet", "consensuscleanup"];
 /// "host:port", "host" (port 8332) or an IPv6 literal "[::1]:8332" / "[::1]" (brackets removed for connecting).
 fn split_host_port(hostport: &str) -> Result<(String, u16)> {
     if let Some(rest) = hostport.strip_prefix('[') {
-        let (h, after) = rest.split_once(']').ok_or_else(|| anyhow!("bad IPv6 address in the RPC url: {}", hostport))?;
+        let (h, after) = rest
+            .split_once(']')
+            .ok_or_else(|| anyhow!("bad IPv6 address in the RPC url: {}", hostport))?;
         let port = match after.strip_prefix(':') {
             Some(p) => p.parse()?,
             None if after.is_empty() => 8332,
@@ -58,7 +60,9 @@ pub struct Rpc {
 impl Rpc {
     /// url like "http://127.0.0.1:8332/"
     pub fn new(url: &str, cookie_path: Option<String>, user: &str, pass: &str) -> Result<Rpc> {
-        let rest = url.strip_prefix("http://").ok_or_else(|| anyhow!("only http:// RPC urls: {}", url))?;
+        let rest = url
+            .strip_prefix("http://")
+            .ok_or_else(|| anyhow!("only http:// RPC urls: {}", url))?;
         let (hostport, path) = match rest.find('/') {
             Some(i) => (&rest[..i], &rest[i..]),
             None => (rest, "/"),
@@ -69,7 +73,11 @@ impl Rpc {
             port,
             path: path.to_string(),
             cookie_path,
-            userpass: if user.is_empty() { None } else { Some(format!("{}:{}", user, pass)) },
+            userpass: if user.is_empty() {
+                None
+            } else {
+                Some(format!("{}:{}", user, pass))
+            },
             auth: Mutex::new(None),
             idle: parking_lot::Mutex::new(Vec::new()),
         })
@@ -79,11 +87,20 @@ impl Rpc {
         let creds = match &self.userpass {
             Some(up) => up.clone(),
             None => {
-                let p = self.cookie_path.as_ref().ok_or_else(|| anyhow!("no RPC user and no cookie file"))?;
-                std::fs::read_to_string(shellexpand(p)).with_context(|| format!("reading cookie {}", p))?.trim().to_string()
+                let p = self
+                    .cookie_path
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("no RPC user and no cookie file"))?;
+                std::fs::read_to_string(shellexpand(p))
+                    .with_context(|| format!("reading cookie {}", p))?
+                    .trim()
+                    .to_string()
             }
         };
-        Ok(format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(creds)))
+        Ok(format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(creds)
+        ))
     }
 
     /// A call with pool.py's default 15 s timeout.
@@ -154,8 +171,13 @@ impl Rpc {
     }
 
     /// One request on `s`; returns the connection when it may be used again.
-    async fn post_on(&self, mut s: TcpStream, auth: &str, body: &str, keep: bool)
-                     -> Result<(u16, Vec<u8>, Option<TcpStream>)> {
+    async fn post_on(
+        &self,
+        mut s: TcpStream,
+        auth: &str,
+        body: &str,
+        keep: bool,
+    ) -> Result<(u16, Vec<u8>, Option<TcpStream>)> {
         let req = format!(
             "POST {} HTTP/1.1\r\nHost: {}\r\nAuthorization: {}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n{}",
             self.path, if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() }, auth, body.len(), if keep { "keep-alive" } else { "close" }, body
@@ -166,7 +188,11 @@ impl Rpc {
         if r.read_line(&mut line).await? == 0 {
             bail!("the node closed the connection");
         }
-        let status: u16 = line.split_whitespace().nth(1).and_then(|x| x.parse().ok()).ok_or_else(|| anyhow!("bad status line"))?;
+        let status: u16 = line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|x| x.parse().ok())
+            .ok_or_else(|| anyhow!("bad status line"))?;
         let (mut length, mut chunked, mut close) = (None, false, !keep);
         loop {
             line.clear();
@@ -240,7 +266,10 @@ mod tests {
 
     #[test]
     fn rpc_url_hosts() {
-        assert_eq!(split_host_port("10.21.21.8:8332").unwrap(), ("10.21.21.8".to_string(), 8332));
+        assert_eq!(
+            split_host_port("10.21.21.8:8332").unwrap(),
+            ("10.21.21.8".to_string(), 8332)
+        );
         assert_eq!(split_host_port("node").unwrap(), ("node".to_string(), 8332));
         assert_eq!(split_host_port("[::1]:18443").unwrap(), ("::1".to_string(), 18443));
         assert_eq!(split_host_port("[fd00::5]").unwrap(), ("fd00::5".to_string(), 8332));

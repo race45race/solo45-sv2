@@ -17,18 +17,28 @@ pub struct StallGuard {
     behind_since: Option<f64>, // when the node was first seen behind the announced chain
     last_blocks: u64,          // the node's height at the last check: a new block restarts the clock
     last_action: f64,
-    warned_idle: bool, // already logged "behind, but no peer has the block in flight"
+    warned_idle: bool,      // already logged "behind, but no peer has the block in flight"
     pub events: Vec<Value>, // newest last, saved in state.json as "stall_events"
 }
 
 impl StallGuard {
     pub fn new(events: Vec<Value>) -> StallGuard {
-        StallGuard { events, ..Default::default() }
+        StallGuard {
+            events,
+            ..Default::default()
+        }
     }
 
     /// Decide what to do. Returns the peers to disconnect as (id, description), and a note to log.
-    pub fn check(&mut self, blocks: u64, headers: u64, ibd: bool, peers: &[Value], now: f64, limit_s: f64)
-                 -> (Vec<(i64, String)>, Option<String>) {
+    pub fn check(
+        &mut self,
+        blocks: u64,
+        headers: u64,
+        ibd: bool,
+        peers: &[Value],
+        now: f64,
+        limit_s: f64,
+    ) -> (Vec<(i64, String)>, Option<String>) {
         if limit_s <= 0.0 || ibd || headers <= blocks || headers - blocks > MAX_GAP {
             self.behind_since = None;
             self.warned_idle = false;
@@ -47,8 +57,13 @@ impl StallGuard {
             return (vec![], None);
         }
         let missing: HashSet<u64> = (blocks + 1..=headers).collect();
-        let targets: Vec<&Value> = peers.iter()
-            .filter(|p| p["inflight"].as_array().map_or(false, |a| a.iter().any(|h| h.as_u64().map_or(false, |h| missing.contains(&h)))))
+        let targets: Vec<&Value> = peers
+            .iter()
+            .filter(|p| {
+                p["inflight"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|h| h.as_u64().is_some_and(|h| missing.contains(&h))))
+            })
             .collect();
         if targets.is_empty() {
             if self.warned_idle {
@@ -60,12 +75,27 @@ impl StallGuard {
                 headers - blocks, waited)));
         }
         self.last_action = now;
-        let out: Vec<(i64, String)> = targets.iter().filter_map(|p| {
-            let id = p["id"].as_i64()?;
-            Some((id, format!("peer {} ({}, {})", id, p["network"].as_str().unwrap_or("?"),
-                              if p["inbound"].as_bool().unwrap_or(false) { "inbound" } else { "outbound" })))
-        }).collect();
-        self.events.push(json!({"at": now, "height": blocks + 1, "waited_s": waited.round(),
+        let out: Vec<(i64, String)> = targets
+            .iter()
+            .filter_map(|p| {
+                let id = p["id"].as_i64()?;
+                Some((
+                    id,
+                    format!(
+                        "peer {} ({}, {})",
+                        id,
+                        p["network"].as_str().unwrap_or("?"),
+                        if p["inbound"].as_bool().unwrap_or(false) {
+                            "inbound"
+                        } else {
+                            "outbound"
+                        }
+                    ),
+                ))
+            })
+            .collect();
+        self.events
+            .push(json!({"at": now, "height": blocks + 1, "waited_s": waited.round(),
                                 "peers": out.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>()}));
         if self.events.len() > KEEP_EVENTS {
             let drop = self.events.len() - KEEP_EVENTS;
@@ -106,7 +136,12 @@ mod tests {
         let mut g = StallGuard::default();
         let peers = [peer(1, &[101, 102, 103, 104])];
         // off, catching up (ibd), level, or too far behind: never acts and never starts the clock
-        for (b, h, ibd, lim) in [(100, 101, false, 0.0), (100, 101, true, 60.0), (100, 100, false, 60.0), (100, 104, false, 60.0)] {
+        for (b, h, ibd, lim) in [
+            (100, 101, false, 0.0),
+            (100, 101, true, 60.0),
+            (100, 100, false, 60.0),
+            (100, 104, false, 60.0),
+        ] {
             assert!(g.check(b, h, ibd, &peers, 0.0, lim).0.is_empty());
             assert!(g.check(b, h, ibd, &peers, 1000.0, lim).0.is_empty());
         }

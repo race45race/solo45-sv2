@@ -59,7 +59,7 @@ fn read_varint(b: &[u8], i: usize) -> Option<(u64, usize)> {
     Some((u64::from_le_bytes(v), i + 1 + size))
 }
 
-fn take<'a>(b: &'a [u8], i: usize, len: u64) -> Option<(&'a [u8], usize)> {
+fn take(b: &[u8], i: usize, len: u64) -> Option<(&[u8], usize)> {
     let end = i.checked_add(usize::try_from(len).ok()?)?;
     Some((b.get(i..end)?, end))
 }
@@ -201,8 +201,12 @@ pub fn is_bare_multisig(spk: &[u8]) -> bool {
     }
     let (m, n) = (ops[0].0, ops[ops.len() - 2].0);
     let keys = &ops[1..ops.len() - 2];
-    (0x51..=0x60).contains(&m) && (0x51..=0x60).contains(&n) && keys.len() == (n - 0x50) as usize
-        && keys.iter().all(|(_, d)| d.map_or(false, |d| d.len() == 33 || d.len() == 65))
+    (0x51..=0x60).contains(&m)
+        && (0x51..=0x60).contains(&n)
+        && keys.len() == (n - 0x50) as usize
+        && keys
+            .iter()
+            .all(|(_, d)| d.is_some_and(|d| d.len() == 33 || d.len() == 65))
 }
 
 fn on(rules: &Value, name: &str) -> bool {
@@ -212,7 +216,7 @@ fn on(rules: &Value, name: &str) -> bool {
 fn truthy(v: &Value) -> bool {
     match v {
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().map_or(false, |f| f != 0.0),
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
         Value::String(s) => !s.is_empty(),
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
@@ -232,7 +236,11 @@ fn content_rules(rules: &Value) -> Prepared {
     Prepared {
         runes: on(rules, "runes"),
         op_limit: if on(rules, "opreturn") {
-            Some(rules["opreturn"]["max_bytes"].as_f64().map_or(83, |v| v.max(0.0) as usize))
+            Some(
+                rules["opreturn"]["max_bytes"]
+                    .as_f64()
+                    .map_or(83, |v| v.max(0.0) as usize),
+            )
         } else {
             None
         },
@@ -256,7 +264,7 @@ fn classify(tx: &Value, p: &Prepared) -> Vec<&'static str> {
     for o in &outputs {
         if o.first() == Some(&OP_RETURN) {
             rune = rune || (p.runes && o.len() > 1 && o[1] == OP_13);
-            big = big || p.op_limit.map_or(false, |l| o.len() > l);
+            big = big || p.op_limit.is_some_and(|l| o.len() > l);
         } else if p.multisig && !bare {
             bare = is_bare_multisig(o);
         }
@@ -266,7 +274,7 @@ fn classify(tx: &Value, p: &Prepared) -> Vec<&'static str> {
             reasons.push(name);
         }
     }
-    if p.inscriptions && witnesses.iter().any(|s| tapscript(s).map_or(false, has_envelope)) {
+    if p.inscriptions && witnesses.iter().any(|s| tapscript(s).is_some_and(has_envelope)) {
         reasons.push("inscriptions");
     }
     reasons
@@ -287,8 +295,11 @@ pub fn rule_state(rule: &Value) -> &'static str {
 
 /// The size the node uses for fee rates: weight / 4, or more for transactions heavy in signature checks.
 fn vsize(tx: &Value) -> u64 {
-    let w = tx["weight"].as_u64().unwrap_or(0).max(tx["sigops"].as_u64().unwrap_or(0) * 20);
-    ((w + 3) / 4).max(1)
+    let w = tx["weight"]
+        .as_u64()
+        .unwrap_or(0)
+        .max(tx["sigops"].as_u64().unwrap_or(0) * 20);
+    w.div_ceil(4).max(1)
 }
 
 /// The candidates that don't pay sat_vb, judged by package the way the node builds blocks: keep taking the
@@ -300,8 +311,12 @@ fn low_fee(txs: &[Value], candidates: &BTreeSet<usize>, sat_vb: f64) -> BTreeSet
     let mut children: HashMap<usize, Vec<usize>> = candidates.iter().map(|&n| (n, vec![])).collect();
     for &n in candidates {
         let ps: Vec<usize> = txs[n]["depends"].as_array().map_or(vec![], |d| {
-            d.iter().filter_map(|x| x.as_u64()).filter(|&x| x >= 1).map(|x| x as usize - 1)
-                .filter(|p| candidates.contains(p)).collect()
+            d.iter()
+                .filter_map(|x| x.as_u64())
+                .filter(|&x| x >= 1)
+                .map(|x| x as usize - 1)
+                .filter(|p| candidates.contains(p))
+                .collect()
         });
         for &p in &ps {
             children.get_mut(&p).unwrap().push(n);
@@ -367,15 +382,23 @@ fn low_fee(txs: &[Value], candidates: &BTreeSet<usize>, sat_vb: f64) -> BTreeSet
 
 /// Which transactions applying the rules in `names` leaves out, in pool.py's order: [(index, reasons)]. A
 /// transaction that spends a left-out one goes too, because a block can't contain a child without its parent.
-fn select(txs: &[Value], found: &[Vec<&'static str>], rules: &Value, names: &HashSet<String>)
-          -> Vec<(usize, Vec<&'static str>)> {
+fn select(
+    txs: &[Value],
+    found: &[Vec<&'static str>],
+    rules: &Value,
+    names: &HashSet<String>,
+) -> Vec<(usize, Vec<&'static str>)> {
     let mut skip: Vec<(usize, Vec<&'static str>)> = Vec::new();
     let mut skipped: HashSet<usize> = HashSet::new();
     for (n, tx) in txs.iter().enumerate() {
         let mut reasons: Vec<&'static str> = found[n].iter().copied().filter(|r| names.contains(*r)).collect();
-        if reasons.is_empty() && tx["depends"].as_array().map_or(false, |d| {
-            d.iter().filter_map(|x| x.as_u64()).any(|x| x >= 1 && skipped.contains(&(x as usize - 1)))
-        }) {
+        if reasons.is_empty()
+            && tx["depends"].as_array().is_some_and(|d| {
+                d.iter()
+                    .filter_map(|x| x.as_u64())
+                    .any(|x| x >= 1 && skipped.contains(&(x as usize - 1)))
+            })
+        {
             reasons = vec!["child"];
         }
         if !reasons.is_empty() {
@@ -418,7 +441,9 @@ fn tally(txs: &[Value], part: &[(usize, Vec<&'static str>)]) -> Value {
     let mut by_rule = Map::new();
     for (n, reasons) in part {
         // count each transaction once, under its first reason
-        let e = by_rule.entry(reasons[0].to_string()).or_insert_with(|| json!({"txs": 0, "fees": 0}));
+        let e = by_rule
+            .entry(reasons[0].to_string())
+            .or_insert_with(|| json!({"txs": 0, "fees": 0}));
         e["txs"] = json!(e["txs"].as_u64().unwrap_or(0) + 1);
         e["fees"] = json!(e["fees"].as_u64().unwrap_or(0) + txs[*n]["fee"].as_u64().unwrap_or(0));
     }
@@ -426,7 +451,11 @@ fn tally(txs: &[Value], part: &[(usize, Vec<&'static str>)]) -> Value {
 }
 
 fn examples(txs: &[Value], part: &[(usize, Vec<&'static str>)]) -> Value {
-    json!(part.iter().take(5).map(|(n, r)| json!({"txid": txs[*n]["txid"], "rule": r[0]})).collect::<Vec<_>>())
+    json!(part
+        .iter()
+        .take(5)
+        .map(|(n, r)| json!({"txid": txs[*n]["txid"], "rule": r[0]}))
+        .collect::<Vec<_>>())
 }
 
 fn sum_of(txs: &[Value], part: &[(usize, Vec<&'static str>)], k: &str) -> u64 {
@@ -501,7 +530,10 @@ pub fn add_watch(r: &mut Report, tpl: &Value, cfg: &Value) {
     let found = std::mem::take(&mut r.found);
     let skipped: HashSet<usize> = r.skip.iter().map(|(n, _)| *n).collect();
     let watch: Vec<(usize, Vec<&'static str>)> = if counted != applied {
-        select(txs, &found, &cfg["rules"], &counted).into_iter().filter(|(n, _)| !skipped.contains(n)).collect()
+        select(txs, &found, &cfg["rules"], &counted)
+            .into_iter()
+            .filter(|(n, _)| !skipped.contains(n))
+            .collect()
     } else {
         vec![]
     };
@@ -518,12 +550,15 @@ fn merkle_root(hashes: Vec<[u8; 32]>) -> [u8; 32] {
         if level.len() % 2 == 1 {
             level.push(*level.last().unwrap());
         }
-        level = level.chunks(2).map(|c| {
-            let mut b = [0u8; 64];
-            b[..32].copy_from_slice(&c[0]);
-            b[32..].copy_from_slice(&c[1]);
-            sha256d(&b)
-        }).collect();
+        level = level
+            .chunks(2)
+            .map(|c| {
+                let mut b = [0u8; 64];
+                b[..32].copy_from_slice(&c[0]);
+                b[32..].copy_from_slice(&c[1]);
+                sha256d(&b)
+            })
+            .collect();
     }
     level[0]
 }
@@ -561,7 +596,10 @@ pub fn apply(tpl: &Value, r: &Report) -> Value {
         renumber.insert(n as u64 + 1, kept.len() as u64 + 1);
         let mut t = tx.clone();
         let deps: Vec<u64> = tx["depends"].as_array().map_or(vec![], |d| {
-            d.iter().filter_map(|x| x.as_u64()).filter_map(|x| renumber.get(&x).copied()).collect()
+            d.iter()
+                .filter_map(|x| x.as_u64())
+                .filter_map(|x| renumber.get(&x).copied())
+                .collect()
         });
         t["depends"] = json!(deps);
         kept.push(t);
@@ -572,9 +610,21 @@ pub fn apply(tpl: &Value, r: &Report) -> Value {
             new.insert(k.clone(), v.clone());
         }
     }
-    new.insert("coinbasevalue".into(), json!(tpl["coinbasevalue"].as_u64().unwrap_or(0).saturating_sub(r.fees_skipped)));
-    if tpl["default_witness_commitment"].as_str().map_or(false, |s| !s.is_empty()) {
-        new.insert("default_witness_commitment".into(), json!(hex::encode(witness_commitment(&kept))));
+    new.insert(
+        "coinbasevalue".into(),
+        json!(tpl["coinbasevalue"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_sub(r.fees_skipped)),
+    );
+    if tpl["default_witness_commitment"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+    {
+        new.insert(
+            "default_witness_commitment".into(),
+            json!(hex::encode(witness_commitment(&kept))),
+        );
     }
     new.insert("transactions".into(), Value::Array(kept));
     Value::Object(new)
@@ -590,7 +640,9 @@ pub fn check_config(data: &Value, current: &Value) -> Result<Value, String> {
         }
     }
     if let Some(rules) = data.get("rules").filter(|r| !r.is_null()) {
-        let Some(rules) = rules.as_object() else { return Err("bad value in rules".into()) };
+        let Some(rules) = rules.as_object() else {
+            return Err("bad value in rules".into());
+        };
         let d = defaults();
         for (name, change) in rules {
             if !RULES.contains(&name.as_str()) || !change.is_object() {
@@ -630,18 +682,26 @@ pub fn check_config(data: &Value, current: &Value) -> Result<Value, String> {
 }
 
 fn num(v: &Value) -> Option<f64> {
-    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).filter(|f: &f64| f.is_finite())
+    v.as_f64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        .filter(|f: &f64| f.is_finite())
 }
 
 /// The saved policy merged over the defaults, so new rules appear with their default setting.
 pub fn load_config(saved: &Value) -> Value {
     let mut cfg = defaults();
-    if let Some(m) = saved["mode"].as_str().filter(|m| ["off", "watch", "filter"].contains(m)) {
+    if let Some(m) = saved["mode"]
+        .as_str()
+        .filter(|m| ["off", "watch", "filter"].contains(m))
+    {
         cfg["mode"] = json!(m);
     }
     if let Some(rules) = saved["rules"].as_object() {
         for (name, rule) in rules {
-            if let (Some(cur), Some(r)) = (cfg["rules"].get_mut(name).and_then(|c| c.as_object_mut()), rule.as_object()) {
+            if let (Some(cur), Some(r)) = (
+                cfg["rules"].get_mut(name).and_then(|c| c.as_object_mut()),
+                rule.as_object(),
+            ) {
                 for (k, v) in r {
                     cur.insert(k.clone(), v.clone());
                 }
@@ -734,14 +794,17 @@ mod tests {
     fn script_ops_stop_at_a_truncated_push() {
         assert_eq!(script_ops(&[0x00, 0x63, 0x05, 1, 2]), vec![(0x00, None), (0x63, None)]);
         assert_eq!(script_ops(&[0x4c]), vec![]);
-        assert_eq!(script_ops(&[0x02, 7, 8, 0x6a]), vec![(0x02, Some(&[7u8, 8][..])), (0x6a, None)]);
+        assert_eq!(
+            script_ops(&[0x02, 7, 8, 0x6a]),
+            vec![(0x02, Some(&[7u8, 8][..])), (0x6a, None)]
+        );
     }
 
     #[test]
     fn filter_skips_children_and_fixes_the_template() {
         let rune = tx_hex(&[vec![OP_RETURN, OP_13, 1]], None);
         let txs = vec![
-            tx(tx_hex(&[p2wpkh()], None), 1000, 400, &[]), // 1: kept
+            tx(tx_hex(&[p2wpkh()], None), 1000, 400, &[]),  // 1: kept
             tx(rune, 2000, 400, &[]),                       // 2: runes
             tx(tx_hex(&[p2wpkh()], None), 3000, 400, &[2]), // 3: spends 2 -> child
             tx(tx_hex(&[p2wpkh()], None), 4000, 400, &[1]), // 4: spends 1 -> kept, renumbered depends
@@ -758,7 +821,10 @@ mod tests {
         assert_eq!(t["transactions"][1]["depends"], json!([1]));
         assert_eq!(t["coinbasevalue"], 312_505_000u64);
         assert_eq!(t["default_witness_commitment"].as_str().unwrap().len(), 76);
-        assert!(t["default_witness_commitment"].as_str().unwrap().starts_with("6a24aa21a9ed"));
+        assert!(t["default_witness_commitment"]
+            .as_str()
+            .unwrap()
+            .starts_with("6a24aa21a9ed"));
         // watch mode never skips, only counts
         let w = evaluate(&tpl, &cfg("watch"), true);
         assert_eq!((w.skipped(), w.watched, w.fees_watched), (0, 2, 5000));
@@ -776,11 +842,11 @@ mod tests {
         c["rules"]["minfee"] = json!({"on": true, "watch": false, "sat_vb": 10.0});
         let d = tx_hex(&[p2wpkh()], None);
         let txs = vec![
-            tx(d.clone(), 100, 400, &[]),    // 1: 1 sat/vB parent ...
-            tx(d.clone(), 3000, 400, &[1]),  // 2: ... whose child pays for both (15.5 sat/vB together)
-            tx(d.clone(), 5000, 400, &[]),   // 3: 50 sat/vB, alone
-            tx(d.clone(), 100, 400, &[3]),   // 4: 1 sat/vB child of a good parent: can't ride along
-            tx(d, 500, 400, &[]),            // 5: 5 sat/vB alone
+            tx(d.clone(), 100, 400, &[]),   // 1: 1 sat/vB parent ...
+            tx(d.clone(), 3000, 400, &[1]), // 2: ... whose child pays for both (15.5 sat/vB together)
+            tx(d.clone(), 5000, 400, &[]),  // 3: 50 sat/vB, alone
+            tx(d.clone(), 100, 400, &[3]),  // 4: 1 sat/vB child of a good parent: can't ride along
+            tx(d, 500, 400, &[]),           // 5: 5 sat/vB alone
         ];
         let tpl = json!({"height": 1, "coinbasevalue": 10_000u64, "transactions": txs});
         let r = evaluate(&tpl, &c, false);
@@ -795,8 +861,15 @@ mod tests {
         assert_eq!(cur["mode"], "filter");
         assert_eq!(cur["rules"]["runes"]["on"], false);
         assert_eq!(cur["rules"]["inscriptions"]["on"], true); // default filled in
-        let c = check_config(&json!({"mode": "off", "rules": {"minfee": {"on": true, "sat_vb": 2.34567}}}), &cur).unwrap();
-        assert_eq!((c["mode"].as_str(), c["rules"]["minfee"]["sat_vb"].as_f64()), (Some("off"), Some(2.346)));
+        let c = check_config(
+            &json!({"mode": "off", "rules": {"minfee": {"on": true, "sat_vb": 2.34567}}}),
+            &cur,
+        )
+        .unwrap();
+        assert_eq!(
+            (c["mode"].as_str(), c["rules"]["minfee"]["sat_vb"].as_f64()),
+            (Some("off"), Some(2.346))
+        );
         assert!(check_config(&json!({"mode": "loud"}), &cur).is_err());
         assert!(check_config(&json!({"rules": {"nope": {}}}), &cur).is_err());
         assert!(check_config(&json!({"rules": {"opreturn": {"max_bytes": 100001}}}), &cur).is_err());
