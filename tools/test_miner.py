@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Live test for Solo45 Core's Stratum V1 server.
+"""Live test for Solo45SV2's Stratum V1 server.
 
 Run the pool with a tiny difficulty first, e.g.
   SOLO45_STRATUM_PORT=3346 SOLO45_START_DIFF=0.00001 SOLO45_MIN_DIFF=0.00001 SOLO45_TEMPLATE_REFRESH_S=10 \
-  SOLO45_DEFAULT_ADDRESS=bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4 SOLO45_DATA_DIR=/tmp/s45core target/release/solo45-core serve
+  SOLO45_DEFAULT_ADDRESS=bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4 SOLO45_DATA_DIR=/tmp/s45core target/release/solo45-sv2 serve
 then: python3 tools/test_miner.py [host] [port]
 (the address is BIP 173's example address; set S45_PAYOUT_ADDR and S45_PAYOUT_SPK to test with another one)
 

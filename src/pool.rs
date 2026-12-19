@@ -54,6 +54,7 @@ pub struct Config {
     pub stratum_port: u16,
     pub api_port: u16,
     pub web_port: u16,
+    pub sv2_port: u16,
     /// SOLO45_WEB_READERS: addresses or container names (resolved every minute: an app without a fixed IP)
     pub web_readers: Vec<String>,
     pub api_token: String,
@@ -93,9 +94,10 @@ impl Config {
     /// Settings from the environment (the Umbrel app sets these), with pool.py's defaults.
     pub fn from_env() -> Config {
         Config {
-            stratum_port: env("SOLO45_STRATUM_PORT", 3346),
-            api_port: env("SOLO45_API_PORT", 3386),
-            web_port: env("SOLO45_WEB_PORT", 0), // the status page; 0 = off (the Umbrel app sets 8346)
+            stratum_port: env("SOLO45_STRATUM_PORT", 3347),
+            api_port: env("SOLO45_API_PORT", 3387),
+            web_port: env("SOLO45_WEB_PORT", 0), // the status page; 0 = off (the Umbrel app sets 8347)
+            sv2_port: env("SOLO45_SV2_PORT", 0), // Stratum V2 (encrypted); 0 = off (the Umbrel app sets 34255)
             web_readers: std::env::var("SOLO45_WEB_READERS")
                 .unwrap_or_default()
                 .split(',')
@@ -113,7 +115,7 @@ impl Config {
             zmq_hashblock: env("BITCOIN_ZMQ_HASHBLOCK", String::new()),
             default_address: env("SOLO45_DEFAULT_ADDRESS", String::new()),
             force_default_address: env("SOLO45_FORCE_DEFAULT_ADDRESS", false),
-            coinbase_tag: crate::util::cap_tag(&env("SOLO45_COINBASE_TAG", "Solo45".to_string())), // at most 65 bytes (see util::MAX_TAG)
+            coinbase_tag: crate::util::cap_tag(&env("SOLO45_COINBASE_TAG", "Solo45".to_string())), // at most 65 bytes (fits V1 and SV2)
             max_conns_per_ip: env("SOLO45_MAX_CONNS_PER_IP", 64),
             start_diff: env("SOLO45_START_DIFF", 10000.0),
             min_diff: env("SOLO45_MIN_DIFF", 256.0),
@@ -221,6 +223,9 @@ fn write_synced(path: &str, body: &str) -> std::io::Result<()> {
 pub struct NewJob {
     pub job: Arc<Job>,
     pub clean: bool,
+    /// the miners' earlier work for this block must not be used any more (the node refused that job): Stratum V2
+    /// channels then get the new job the way a new block's work goes out, so older jobs go stale at once
+    pub flush: bool,
 }
 
 /// What a connected miner shows on the API (shared between its connection task and the pool).
@@ -240,6 +245,8 @@ pub struct WorkerInfo {
     pub last_height: Option<u64>,
     pub connected: f64,
     pub shares: VecDeque<(f64, f64)>,
+    /// "V1", "SV2 extended" or "SV2 standard"
+    pub protocol: &'static str,
 }
 
 impl WorkerInfo {
@@ -260,6 +267,7 @@ impl WorkerInfo {
             last_height: None,
             connected: now,
             shares: VecDeque::new(),
+            protocol: "V1",
         }
     }
 }
@@ -275,6 +283,33 @@ pub struct WorkerHandle {
     pub ctl: mpsc::UnboundedSender<Ctl>,
 }
 
+/// Which Stratum V2 jobs the node has checked (see Pool::check_sv2_job).
+#[derive(Default)]
+struct Sv2Checks {
+    last: f64,
+    /// the work checked last: the block it builds on, empty, filtered (a change of any = a new kind of work)
+    work: (String, bool, bool),
+    /// the kinds of channel (extended or not) and payouts the node has passed
+    passed: HashSet<(bool, Vec<u8>)>,
+}
+
+/// A payout or channel kind the node hasn't passed yet is checked at once, but no more often than this.
+const SV2_NEW_FORM_S: f64 = 10.0;
+
+impl Sv2Checks {
+    fn due(&mut self, job: &Job, form: &(bool, Vec<u8>), every_s: f64, now: f64) -> bool {
+        let work = (job.prev_hex.clone(), job.empty, job.filtered);
+        let due = work != self.work
+            || now - self.last >= every_s
+            || (!self.passed.contains(form) && now - self.last >= SV2_NEW_FORM_S);
+        if due {
+            self.work = work;
+            self.last = now;
+        }
+        due
+    }
+}
+
 #[derive(Default)]
 pub struct Stats {
     pub accepted: u64,
@@ -287,13 +322,18 @@ pub struct Stats {
     share_seq: u64,
     pub last_switch: Value,
     pub proposal: Value,
+    /// the node's last check of a block in the form a Stratum V2 miner was sent
+    pub sv2_proposal: Value,
     pub build_times: VecDeque<u64>,
     pub check_times: VecDeque<u64>,
     last_proposal: f64,
     proposal_checked: HashSet<Vec<u8>>,
+    /// Stratum V2: the last new block's work reaching SV2 channels (job made -> sent), and recent times
+    pub sv2_switch: Value,
+    pub sv2_times: VecDeque<u64>,
     /// one reading a minute for the last 24 h: [time, pool TH/s over 5 min, miners]
     pub history: VecDeque<(u64, f64, usize)>,
-    /// the last 30 new blocks: how fast their work went out, when the full template followed, the node's check
+    /// the last 30 new blocks: how fast their work went out (V1, SV2), when the full template followed, the node's check
     pub recent: VecDeque<Value>,
     /// one reading a minute per miner name for the last 24 h: (time, TH/s over 5 min); for the per-miner chart
     pub worker_history: HashMap<String, VecDeque<(u64, f64)>>,
@@ -328,6 +368,8 @@ pub struct TplState {
 #[derive(Default)]
 pub struct Upd {
     pub clean: bool,
+    /// see NewJob::flush
+    pub flush: bool,
     /// have the node check this job now, not at the next routine check (a policy or payout change: a new kind of job)
     pub check: bool,
     /// a template the node already built (the long-poll's reply)
@@ -538,6 +580,9 @@ pub struct Pool {
     longpoll_waiting: AtomicBool,
     guard: Mutex<StallGuard>,
     policy: Mutex<PolicyState>,
+    /// the Stratum V2 port and authority key, for the API (set at start when SV2 is on)
+    pub sv2_info: RwLock<Value>,
+    sv2_check: Mutex<Sv2Checks>,
     /// the readers' current addresses (SOLO45_WEB_READERS: IPs as given, names looked up every minute)
     pub readers: RwLock<Vec<std::net::Ipv4Addr>>,
     /// the latest hardware readings (temperature, fan, watts) of each connected miner, by IP (devices.rs)
@@ -577,6 +622,8 @@ impl Pool {
         Ok(Arc::new(Pool {
             guard: Mutex::new(StallGuard::new(events)),
             policy: Mutex::new(pstate),
+            sv2_info: RwLock::new(Value::Null),
+            sv2_check: Mutex::new(Sv2Checks::default()),
             readers: RwLock::new(Vec::new()),     // filled by resolve_readers
             devices: RwLock::new(HashMap::new()), // filled by devices::poll_loop
             rpc,
@@ -595,6 +642,7 @@ impl Pool {
             stats: Mutex::new(Stats {
                 best: json!({"diff": 0.0}),
                 proposal: json!({"ok": null}),
+                sv2_proposal: json!({"ok": null}),
                 ..Default::default()
             }),
             state: Mutex::new(state),
@@ -636,7 +684,7 @@ impl Pool {
         self.current.read().clone()
     }
 
-    fn is_current(&self, job: &Arc<Job>) -> bool {
+    pub fn is_current(&self, job: &Arc<Job>) -> bool {
         self.current().is_some_and(|c| Arc::ptr_eq(&c, job))
     }
 
@@ -953,6 +1001,7 @@ impl Pool {
                 let _ = self.job_tx.send(NewJob {
                     job: j.clone(),
                     clean: clean || new_block,
+                    flush: u.flush,
                 });
                 let ms = t0.elapsed().as_millis() as u64;
                 if new_block {
@@ -1090,6 +1139,7 @@ impl Pool {
         let _ = self.job_tx.send(NewJob {
             job: j.clone(),
             clean: true,
+            flush: false,
         });
         let ms = t0.elapsed().as_millis() as u64;
         self.note_switch(&j, ms, workers, source);
@@ -1334,6 +1384,7 @@ impl Pool {
                 let _ = me
                     .update_template(Upd {
                         clean: true,
+                        flush: true,
                         check: true,
                         ..Default::default()
                     })
@@ -1347,6 +1398,80 @@ impl Pool {
             );
             job.hold_done.notify_one();
         }
+    }
+
+    /// Have the node validate a complete block built from the very bytes a Stratum V2 miner was sent (`coinbase`, its
+    /// rolled extranonce as zeros): V1's check can't see a fault in what only SV2 miners get. The first channel to get a
+    /// new block's work, its full template or a different filter result is checked, then one as often as V1's routine
+    /// check; a payout or kind of channel the node hasn't passed yet within SV2_NEW_FORM_S. It runs after the miner has
+    /// its work. (A template the node refuses is V1's check to act on: it sees the same transactions.)
+    pub fn check_sv2_job(self: &Arc<Self>, job: &Arc<Job>, coinbase: Vec<u8>, spk: Vec<u8>, extended: bool) {
+        let form = (extended, spk);
+        let every_s = check_every_s(&self.stats.lock());
+        if !self.sv2_check.lock().due(job, &form, every_s, now_f()) {
+            return;
+        }
+        let (me, job) = (self.clone(), job.clone());
+        tokio::spawn(async move {
+            let kind = if form.0 { "extended" } else { "standard" };
+            let t0 = Instant::now();
+            let header = job.header(&coinbase, job.version, job.curtime, 0);
+            let data = hex::encode(job.block(&header, &coinbase));
+            let res = match me
+                .rpc
+                .call_t("getblocktemplate", json!([{"mode": "proposal", "data": data}]), 60)
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    log!(
+                        "WARNING",
+                        "Stratum V2 block check for {} (job {}): no answer: {}",
+                        job.height,
+                        job.id,
+                        e
+                    );
+                    return;
+                }
+            };
+            if res == json!("inconclusive-not-best-prevblk") {
+                return; // a newer block arrived meanwhile; its work gets checked
+            }
+            let (ok, ms) = (res.is_null(), t0.elapsed().as_millis() as u64);
+            {
+                let mut s = me.stats.lock();
+                if let Some(r) = s.recent_for(job.height) {
+                    r["sv2_check_ok"] = json!(ok);
+                }
+                s.sv2_proposal =
+                    json!({"ok": ok, "result": res, "height": job.height, "at": now_f(), "channel": kind, "ms": ms});
+            }
+            if ok {
+                let mut c = me.sv2_check.lock();
+                if c.passed.len() >= 1000 {
+                    c.passed.clear(); // many miners with their own addresses: they are simply checked again
+                }
+                c.passed.insert(form);
+                log!(
+                    "INFO",
+                    "Stratum V2 block check OK for {} (job {}, {} channel, {} txs) in {} ms",
+                    job.height,
+                    job.id,
+                    kind,
+                    job.tx_data.len(),
+                    ms
+                );
+            } else {
+                log!(
+                    "ERROR",
+                    "STRATUM V2 BLOCK PROPOSAL REJECTED at height {} ({} channel, job {}): {}",
+                    job.height,
+                    kind,
+                    job.id,
+                    res
+                );
+            }
+        });
     }
 
     // ------------------------------------------------------------------ found blocks
@@ -1708,6 +1833,31 @@ impl Pool {
         );
         while s.share_log.len() > 300 {
             s.share_log.pop_front();
+        }
+    }
+
+    /// A new block's work has reached a connection's SV2 channels `ms` after Core made the job.
+    pub fn note_sv2_switch(&self, height: u64, ms: u64, channels: usize) {
+        let mut s = self.stats.lock();
+        let same = s.sv2_switch["height"].as_u64() == Some(height);
+        let ms = if same {
+            ms.max(s.sv2_switch["ms"].as_u64().unwrap_or(0))
+        } else {
+            ms
+        };
+        if same {
+            s.sv2_times.pop_back();
+        }
+        push_capped(&mut s.sv2_times, ms);
+        let n = if same {
+            s.sv2_switch["channels"].as_u64().unwrap_or(0) as usize + channels
+        } else {
+            channels
+        };
+        s.sv2_switch = json!({"height": height, "ms": ms, "at": now_f(), "channels": n});
+        if let Some(r) = s.recent_for(height) {
+            r["sv2_ms"] = json!(ms);
+            r["channels"] = json!(n);
         }
     }
 
@@ -2411,6 +2561,7 @@ impl Pool {
                     "name": i.name, "ip": i.ip, "agent": i.agent, "address": i.address, "diff": i.diff,
                     "switches_at_once": i.switches_at_once, "accepted": i.accepted, "rejected": i.rejected,
                     "best": i.best, "last_share": i.last_share, "last_height": i.last_height, "connected": i.connected,
+                    "protocol": i.protocol,
                     "hashrate_5m": hashrate(i.shares.iter(), 300f64.min(since), now),
                     "hashrate_1h": hashrate(i.shares.iter(), 3600f64.min(since), now),
                 })
@@ -2453,8 +2604,9 @@ impl Pool {
             .and_then(|v| v.as_f64())
             .unwrap_or(self.cfg.stall_guard_s);
         let policy_view = self.policy_view();
+        let sv2_info = self.sv2_info.read().clone();
         json!({
-            "now": now, "uptime": up, "engine": "solo45-core", "version": env!("CARGO_PKG_VERSION"),
+            "now": now, "uptime": up, "engine": "solo45-sv2", "version": env!("CARGO_PKG_VERSION"),
             "pool": {
                 "height": job.as_ref().map(|j| j.height),
                 "prev": self.tip(),
@@ -2473,8 +2625,10 @@ impl Pool {
                 "best_ever": st["best_ever"],
                 "blocks": st["blocks"],
                 "last_switch": s.last_switch,
+                "sv2_switch": {"last": s.sv2_switch, "ms_median": median(s.sv2_times.iter()), "blocks": s.sv2_times.len()},
                 "recent_blocks": s.recent.iter().collect::<Vec<_>>(),
                 "proposal": s.proposal,
+                "sv2_proposal": s.sv2_proposal,
                 "timing": {"build_ms": median(s.build_times.iter()), "blocks": s.build_times.len(),
                            "check_ms": median(s.check_times.iter()), "checks": s.check_times.len(),
                            "check_every_s": (check_every_s(&s) * 10.0).round() / 10.0},
@@ -2485,6 +2639,7 @@ impl Pool {
                 "needs_setup": self.default.read().1.is_none(),
                 "tag": self.cfg.coinbase_tag,
                 "stratum_port": self.cfg.stratum_port,
+                "sv2": sv2_info,
                 "template_refresh_s": get_f("template_refresh_s", self.cfg.template_refresh_s),
                 "electricity_usd_kwh": settings.get("electricity_usd_kwh").cloned().unwrap_or(Value::Null),
                 "share_seconds": self.cfg.share_seconds,
@@ -2995,6 +3150,45 @@ fn check_every_s(s: &Stats) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sv2_checks_follow_the_work() {
+        let tpl = |prev: &str| {
+            json!({"height": 900000, "previousblockhash": prev.repeat(32), "version": 0x2000_0000i64, "bits": "1701f0a3",
+                   "curtime": 1795970000u64, "mintime": 1795960000u64, "coinbasevalue": 1u64, "transactions": []})
+        };
+        let job = |prev: &str, empty: bool| {
+            let mut j = Job::new("1", &tpl(prev), b"Solo45", &mut TxCache::new()).unwrap();
+            j.empty = empty;
+            j
+        };
+        let (a, b) = ((true, vec![1u8]), (false, vec![1u8]));
+        let mut c = Sv2Checks::default();
+        assert!(c.due(&job("11", true), &a, 30.0, 1000.0), "the first work is checked");
+        assert!(
+            !c.due(&job("11", true), &a, 30.0, 1000.1),
+            "once, not for every channel"
+        );
+        assert!(
+            c.due(&job("11", false), &a, 30.0, 1002.0),
+            "the full template after the empty job"
+        );
+        c.passed.insert(a.clone());
+        assert!(
+            !c.due(&job("11", false), &a, 30.0, 1020.0),
+            "a routine refresh, too early"
+        );
+        assert!(c.due(&job("11", false), &a, 30.0, 1032.0), "a routine refresh, due");
+        assert!(
+            !c.due(&job("11", false), &b, 30.0, 1035.0),
+            "a new kind of channel waits a little"
+        );
+        assert!(c.due(&job("11", false), &b, 30.0, 1042.0), "then it is checked");
+        assert!(
+            c.due(&job("22", false), &a, 30.0, 1042.1),
+            "a new block's work always is"
+        );
+    }
 
     #[test]
     fn empty_template_like_pool_py() {

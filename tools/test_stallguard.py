@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Solo45 Core stall guard, end to end, against the private regtest node (start it with tools/regtest.sh start).
+"""Solo45SV2 stall guard, end to end, against the private regtest node (start it with tools/regtest.sh start).
 
 A stand-in sits between Core and the node and forwards every call, except that while a "stall" is switched on it
 reports the node one block behind the announced chain (headers = blocks + 1) with three made-up peers: one has the
@@ -13,7 +13,7 @@ block it logs one note and drops nobody; a caught-up node resets the clock.
 import http.server, json, os, subprocess, sys, threading, time, urllib.request
 
 NODE_PORT, PROXY_PORT, STRATUM, API = 18543, 18549, 3349, 3389
-CORE = os.path.expanduser("~/solo45-core/target/release/solo45-core")
+CORE = os.path.expanduser("~/solo45-sv2/target/release/solo45-sv2")
 DATA = os.path.expanduser("~/solo45-test/core-stallguard")
 NODE_DIR = os.path.expanduser("~/solo45-test/regtest-node")
 state = {"stall": False, "holder": True, "gone": False, "disconnects": [], "since": None}
@@ -109,7 +109,7 @@ def main():
                BITCOIN_RPC_URL=f"http://127.0.0.1:{PROXY_PORT}/", BITCOIN_RPC_COOKIE=os.path.join(NODE_DIR, "regtest/.cookie"))
     core = subprocess.Popen([CORE, "serve"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        check("Core started through the stand-in", wait_for(lambda: "Solo45 Core" in log_text(), 15))
+        check("Core started through the stand-in", wait_for(lambda: "Solo45SV2" in log_text(), 15))
         check("the guard is set to 20 s", api()["pool"]["stall_guard"]["seconds"] == 20)
 
         # 1. a peer holds up the next block

@@ -1,9 +1,9 @@
-//! Solo45 Core: a fast solo Bitcoin mining pool in Rust.
+//! Solo45SV2: a fast solo Bitcoin mining pool in Rust.
 //!
 //! Commands:
-//!   solo45-core serve                        run the pool (settings from SOLO45_* / BITCOIN_* environment)
-//!   solo45-core node                         ask the node for chain info and a block template
-//!   solo45-core job <template.json> <tag> <spk_hex>
+//!   solo45-sv2 serve                        run the pool (settings from SOLO45_* / BITCOIN_* environment)
+//!   solo45-sv2 node                         ask the node for chain info and a block template
+//!   solo45-sv2 job <template.json> <tag> <spk_hex>
 //!                                            print the job built from a saved template (for the pool.py cross-check)
 
 #![recursion_limit = "256"] // the API snapshot is one large json! object
@@ -17,6 +17,7 @@ mod pool;
 mod rpc;
 mod stallguard;
 mod stratum;
+mod sv2;
 mod util;
 mod zmq;
 
@@ -30,17 +31,19 @@ async fn main() -> Result<()> {
     match args.get(1).map(|s| s.as_str()) {
         Some("serve") => serve().await,
         Some("version") => {
-            println!("solo45-core {}", env!("CARGO_PKG_VERSION"));
+            println!("solo45-sv2 {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Some("node") => node().await,
         Some("job") if args.len() == 5 => job_dump(&args[2], &args[3], &args[4]),
         Some("policy") if args.len() == 4 => policy_dump(&args[2], &args[3]),
+        Some("sv2-miner") if args.len() == 6 || args.len() == 7 =>
+            sv2::test_miner(&args[2], &args[3], &args[4], args[5].parse()?, args.get(6).map_or(Ok(0.0), |a| a.parse())?).await,
         Some("read-miner") if args.len() == 3 => {
             println!("{}", devices::read_once(&args[2]).await);
             Ok(())
         }
-        _ => bail!("usage: solo45-core serve | version | node | job <template.json> <tag> <spk_hex> | policy <template.json> <config.json> | read-miner <ip>"),
+        _ => bail!("usage: solo45-sv2 serve | version | node | job <template.json> <tag> <spk_hex> | policy <template.json> <config.json> | read-miner <ip>"),
     }
 }
 
@@ -71,17 +74,19 @@ async fn serve() -> Result<()> {
         let web = tokio::net::TcpListener::bind(("0.0.0.0", cfg.web_port)).await?;
         tokio::spawn(api::serve(pool.clone(), web, api::Kind::Web));
     }
-    if std::env::var("SOLO45_SV2_PORT").is_ok_and(|p| !p.is_empty() && p != "0") {
-        log!(
-            "WARNING",
-            "SOLO45_SV2_PORT is set, but this version has no Stratum V2 (removed in 0.0.34): only Stratum V1 \
-                         on :{} is open",
-            cfg.stratum_port
-        );
+    if cfg.sv2_port != 0 {
+        // trouble with Stratum V2's key or port must not take the V1 port down with it
+        match start_sv2(&pool, &cfg).await {
+            Ok(key) => log!("INFO", "Stratum V2 on :{} (authority key {})", cfg.sv2_port, key),
+            Err(e) => {
+                log!("ERROR", "STRATUM V2 IS OFF, only Stratum V1 works: {:#}", e);
+                *pool.sv2_info.write() = json!({"port": cfg.sv2_port, "error": format!("{:#}", e)});
+            }
+        }
     }
     log!(
         "INFO",
-        "Solo45 Core {}: stratum on :{}, api on :{}{}, height {}, pays {} by default{}",
+        "Solo45SV2 {}: stratum on :{}, api on :{}{}, height {}, pays {} by default{}",
         env!("CARGO_PKG_VERSION"),
         cfg.stratum_port,
         cfg.api_port,
@@ -122,6 +127,16 @@ async fn serve() -> Result<()> {
     }
     pool.stop().await;
     Ok(())
+}
+
+/// Open the Stratum V2 port; returns its authority key.
+async fn start_sv2(pool: &Arc<pool::Pool>, cfg: &pool::Config) -> Result<String> {
+    let sv2 = sv2::Sv2::new(&cfg.data_dir)?;
+    let key = sv2.authority.public.to_string();
+    let l = tokio::net::TcpListener::bind(("0.0.0.0", cfg.sv2_port)).await?;
+    *pool.sv2_info.write() = json!({"port": cfg.sv2_port, "authority_pubkey": key});
+    tokio::spawn(sv2::serve(pool.clone(), sv2, l));
+    Ok(key)
 }
 
 fn rpc_from_env() -> Result<rpc::Rpc> {

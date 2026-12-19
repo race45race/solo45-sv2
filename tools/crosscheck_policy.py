@@ -1,9 +1,9 @@
-"""Cross-check Solo45 Core's template policy against Solo45's policy.py on the same live block template.
+"""Cross-check Solo45SV2's template policy against Solo45's policy.py on the same live block template.
 
 Runs both on a fresh template under several configs (filter, watch, mixed, fee rules at several rates) and compares
 which transactions are left out and why (in order), the fee/weight totals, the watch counts, and the template that
 filtering produces (reward, witness commitment, renumbered depends). Exit 0 only if everything matches.
-usage: python3 tools/crosscheck_policy.py  (env SOLO45_DATA_DIR for pool.py's config; run from ~/solo45-core)
+usage: python3 tools/crosscheck_policy.py  (env SOLO45_DATA_DIR for pool.py's config; run from ~/solo45-sv2)
 """
 import copy
 import json
@@ -48,7 +48,7 @@ for name, c in CASES:
     cpath = "/tmp/xp-config.json"
     with open(cpath, "w") as f:
         json.dump(c, f)
-    rust = json.loads(subprocess.check_output(["./target/release/solo45-core", "policy", path, cpath]))
+    rust = json.loads(subprocess.check_output(["./target/release/solo45-sv2", "policy", path, cpath]))
     t0 = time.time()
     rep = policy.evaluate(tpl, c)
     py_ms = (time.time() - t0) * 1000

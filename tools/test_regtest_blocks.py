@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Solo45 Core found-block test on a private regtest chain.
+"""Solo45SV2 found-block test on a private regtest chain.
 
-Needs a regtest bitcoind (see tools/regtest.sh) and Solo45 Core pointed at it on port 3348 / API 3388.
+Needs a regtest bitcoind (see tools/regtest.sh) and Solo45SV2 pointed at it on port 3348 / API 3388.
   python3 tools/test_regtest_blocks.py <payout address> <core data dir> <api token>
 
 Part A: 5 real blocks, one after another: the share is accepted, the node's tip becomes our block hash, the

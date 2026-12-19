@@ -213,19 +213,19 @@ async fn handle(pool: Arc<Pool>, stream: TcpStream, peer: SocketAddr, kind: Kind
             if !trusted {
                 log!(
                     "WARNING",
-                    "status page: refused a request from {} (open Solo45 Core from the Umbrel home screen)",
+                    "status page: refused a request from {} (open Solo45SV2 from the Umbrel home screen)",
                     peer.ip()
                 );
                 (
                     403,
-                    Body::Json(json!({"error": "open Solo45 Core from your Umbrel's home screen"})),
+                    Body::Json(json!({"error": "open Solo45SV2 from your Umbrel's home screen"})),
                 )
             } else if method == "GET" && (path == "/" || path.starts_with("/?")) {
                 (200, Body::Html(PAGE))
             } else if method == "POST" && !q.same_origin() {
                 (
                     403,
-                    Body::Json(json!({"error": "changes are only accepted from the Solo45 Core page itself"})),
+                    Body::Json(json!({"error": "changes are only accepted from the Solo45SV2 page itself"})),
                 )
             } else if method == "POST" && !web_change_ok(peer.ip(), &pool.cfg.api_token, &q.token) {
                 // anything on the Umbrel host (or an app on the host's network) also comes from the gateway, and
@@ -238,7 +238,7 @@ async fn handle(pool: Arc<Pool>, stream: TcpStream, peer: SocketAddr, kind: Kind
                 (
                     403,
                     Body::Json(
-                        json!({"error": "changes need the app's token here; on Umbrel, use the Solo45 Core dashboard"}),
+                        json!({"error": "changes need the app's token here; on Umbrel, use the Solo45SV2 dashboard"}),
                     ),
                 )
             } else {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Templates over Bitcoin Core's IPC mining interface, on a private regtest node (bitcoin-node -ipcbind=unix).
 
-  python3 tools/test_ipc.py        (needs ~/solo45-test/bitcoin-32.1 with libexec/bitcoin-node)
+  python3 tools/test_ipc.py        (TEST_MINE=SV2: blocks over Stratum V2; needs ~/solo45-test/bitcoin-32.1 with libexec/bitcoin-node)
 
 Its own node (datadir ~/solo45-test/core-ipc-node, RPC 18653, ZMQ 28654) and Core (V1 3360, API 3400,
 data ~/solo45-test/core-ipc). With ~300 transactions waiting, a Stratum V1 test miner finds blocks (on regtest a
@@ -23,8 +23,10 @@ HOME = os.path.expanduser("~")
 BIN = os.path.join(HOME, "solo45-test/bitcoin-32.1")
 NODE = os.path.join(HOME, "solo45-test/core-ipc-node")
 DATA = os.path.join(HOME, "solo45-test/core-ipc")
-CORE = os.environ.get("CORE_BIN") or os.path.join(HOME, "solo45-core/target/release/solo45-core")
-V1, API, RPC, ZMQ = 3360, 3400, 18653, 28654
+CORE = os.environ.get("CORE_BIN") or os.path.join(HOME, "solo45-sv2/target/release/solo45-sv2")
+V1, API, RPC, ZMQ, SV2 = 3360, 3400, 18653, 28654, 34270
+OVER_SV2 = os.environ.get("TEST_MINE") == "SV2"  # find the blocks over Stratum V2 instead of V1
+sv2_turn = []
 SOCK = os.path.join(NODE, "regtest/node.sock")
 results = []
 
@@ -105,7 +107,7 @@ def start_core(sock, payout, extra=None):
         p = os.path.join(DATA, f)
         if os.path.exists(p):
             os.replace(p, p + ".old")
-    env = dict(os.environ, SOLO45_STRATUM_PORT=str(V1), SOLO45_API_PORT=str(API), SOLO45_DATA_DIR=DATA, SOLO45_LOG_FILE=os.path.join(DATA, "pool.log"), SOLO45_DEFAULT_ADDRESS=payout,
+    env = dict(os.environ, SOLO45_STRATUM_PORT=str(V1), SOLO45_API_PORT=str(API), SOLO45_SV2_PORT=str(SV2), SOLO45_DATA_DIR=DATA, SOLO45_LOG_FILE=os.path.join(DATA, "pool.log"), SOLO45_DEFAULT_ADDRESS=payout,
                SOLO45_START_DIFF="0.00001", SOLO45_MIN_DIFF="0.00001", SOLO45_MINER_READINGS="0",
                SOLO45_IPC_SOCKET=sock, BITCOIN_RPC_URL="http://127.0.0.1:%d/" % RPC,
                BITCOIN_RPC_COOKIE=os.path.join(NODE, "regtest/.cookie"), BITCOIN_ZMQ_HASHBLOCK="tcp://127.0.0.1:%d" % ZMQ)
@@ -122,6 +124,17 @@ def start_core(sock, payout, extra=None):
 
 
 def mine(shares):
+    if OVER_SV2:  # extended and standard channels in turn
+        pub = json.load(open(os.path.join(DATA, "sv2-authority.json")))["public"]
+        sv2_turn.append(1)
+        h = int(cli("getblockcount"))
+        subprocess.run(["timeout", "60", CORE, "sv2-miner", "127.0.0.1:%d" % SV2, pub, "ipctest", str(shares), "1"],
+                       capture_output=True, env=dict(os.environ, SOLO45_TEST_EXTENDED=str(len(sv2_turn) % 2)))
+        for _ in range(50):  # the miner quits right after its last share; the node needs a moment for the block
+            if int(cli("getblockcount")) >= h + shares:
+                break
+            time.sleep(0.1)
+        return
     tm.mine_blocks(V1, "ipctest", shares, lambda: int(cli("getblockcount")))
 
 

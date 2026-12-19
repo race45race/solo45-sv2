@@ -1,5 +1,5 @@
 #!/bin/bash
-# Private regtest chain + Solo45 Core for the found-block test. Nothing here touches the mainnet node or Solo45.
+# Private regtest chain + Solo45SV2 for the found-block test. Nothing here touches the mainnet node or Solo45.
 #   bash tools/regtest.sh start   start the test node (and set it up the first time) and Core on 3348/3388
 #   bash tools/regtest.sh stop    stop both
 BIN=$HOME/solo45-test/bitcoin-32.1/bin
@@ -36,7 +36,7 @@ ADDR=$(cat $C/address.txt)
 SOLO45_STRATUM_PORT=3348 SOLO45_API_PORT=3388 SOLO45_API_TOKEN=$(cat $C/token.txt) \
 SOLO45_START_DIFF=0.00001 SOLO45_MIN_DIFF=0.00001 SOLO45_DEFAULT_ADDRESS=$ADDR SOLO45_DATA_DIR=$C \
 BITCOIN_RPC_URL=http://127.0.0.1:18543/ BITCOIN_RPC_COOKIE=$N/regtest/.cookie BITCOIN_ZMQ_HASHBLOCK=tcp://127.0.0.1:28544 \
-setsid nohup $HOME/solo45-core/target/release/solo45-core serve > $C/pool.log 2>&1 < /dev/null &
+setsid nohup $HOME/solo45-sv2/target/release/solo45-sv2 serve > $C/pool.log 2>&1 < /dev/null &
 echo $! > $C/pid
 sleep 2
 echo "node height $($CLI getblockcount), payout $ADDR"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Solo45 Core when the node REJECTS a found block, against the private regtest node (tools/regtest.sh start).
+"""Solo45SV2 when the node REJECTS a found block, against the private regtest node (tools/regtest.sh start).
 
 A stand-in between Core and the node forwards every call but answers submitblock with the node's own kind of
 verdict ("bad-txnmrklroot") instead of passing the block on. Expected: Core sends the block once (a verdict is
@@ -14,7 +14,7 @@ NODE_PORT, PROXY_PORT, STRATUM, API = 18543, 18550, 3349, 3389
 sys.argv = [sys.argv[0], "127.0.0.1", str(STRATUM)]
 import test_miner as tm  # noqa: E402
 
-CORE = os.path.expanduser("~/solo45-core/target/release/solo45-core")
+CORE = os.path.expanduser("~/solo45-sv2/target/release/solo45-sv2")
 DATA = os.path.expanduser("~/solo45-test/core-reject")
 NODE_DIR = os.path.expanduser("~/solo45-test/regtest-node")
 VERDICT = "bad-txnmrklroot"

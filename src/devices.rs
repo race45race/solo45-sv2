@@ -254,7 +254,7 @@ async fn read_device(ip: &str, kind: Option<&str>) -> Option<Value> {
     None
 }
 
-/// One miner's readings, as the status page would show them (`solo45-core read-miner <ip>`).
+/// One miner's readings, as the status page would show them (`solo45-sv2 read-miner <ip>`).
 pub async fn read_once(ip: &str) -> Value {
     read_device(ip, None).await.unwrap_or(Value::Null)
 }

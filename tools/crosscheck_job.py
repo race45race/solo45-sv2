@@ -1,8 +1,8 @@
-"""Cross-check Solo45 Core's job builder against Solo45's pool.py on the same block templates.
+"""Cross-check Solo45SV2's job builder against Solo45's pool.py on the same block templates.
 
 Saves fresh templates from the node (a full one, and an empty coinbase-only one), runs both builders with the
 same tag, payout script and test share, and compares every field. Exit 0 only if everything matches.
-usage: python3 crosscheck_job.py  (env SOLO45_DATA_DIR for pool.py's config; run from ~/solo45-core)
+usage: python3 crosscheck_job.py  (env SOLO45_DATA_DIR for pool.py's config; run from ~/solo45-sv2)
 """
 import json
 import os
@@ -26,7 +26,7 @@ for name, tpl in (("full template", full), ("empty template", empty)):
     path = "/tmp/xc-%s.json" % name.split()[0]
     with open(path, "w") as f:
         json.dump(tpl, f)
-    rust = json.loads(subprocess.check_output(["./target/release/solo45-core", "job", path, TAG, SPK]))
+    rust = json.loads(subprocess.check_output(["./target/release/solo45-sv2", "job", path, TAG, SPK]))
     j = P.Job("1", tpl, TAG.encode())
     spk = bytes.fromhex(SPK)
     cb = j.coinb1 + bytes([1, 2, 3, 4]) + b"\xaa" * 8 + j.coinb2(spk)

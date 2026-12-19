@@ -19,5 +19,5 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t solo45-core-test .
-      - run: docker run --rm solo45-core-test version
+      - run: docker build -t solo45-sv2-test .
+      - run: docker run --rm solo45-sv2-test version

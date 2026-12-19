@@ -1,9 +1,10 @@
 name: Regtest
 
-# Every push to main and every version tag: Solo45 Core finds real blocks on a private regtest chain run by the same
+# Every push to main and every version tag: Solo45SV2 finds real blocks on a private regtest chain run by the same
 # Bitcoin Core as the owner's node (32.1, checked against bitcoincore.org's SHA256SUMS): Stratum V1 blocks (also
-# while the node is down and starting), a block the node refuses, the stall guard, and templates over the node's IPC
-# mining interface. A release is only pinned in the app store when this run passes too.
+# while the node is down and starting), a block the node refuses, the stall guard, and Stratum V2 over extended
+# channels (through the reference Translator Proxy) and standard channels. A release is only pinned in the app store
+# when this run passes too.
 on:
   push:
     branches: [main]
@@ -21,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Cap'n Proto compiler (for the IPC client)
         run: sudo apt-get update && sudo apt-get install -y capnproto libcapnp-dev
-      - name: Build Solo45 Core
+      - name: Build Solo45SV2
         run: cargo build --release --locked
       - name: Bitcoin Core 32.1 (checked against SHA256SUMS)
         run: |
@@ -31,7 +32,7 @@ jobs:
           sha256sum --ignore-missing -c SHA256SUMS
           tar xzf bitcoin-32.1-x86_64-linux-gnu.tar.gz
       - name: Put the checkout where the tools expect it
-        run: ln -s "$GITHUB_WORKSPACE" ~/solo45-core
+        run: ln -s "$GITHUB_WORKSPACE" ~/solo45-sv2
       - name: Stratum V1 found blocks (node down and starting too)
         run: |
           bash tools/regtest.sh start
@@ -50,11 +51,30 @@ jobs:
         run: python3 tools/test_ipc.py
       - name: BIP-54 (a node that requires the consensuscleanup rule; empty jobs at the end of a difficulty period)
         run: python3 tools/test_bip54.py
+      - name: Reference Translator Proxy (Stratum V2)
+        run: cargo install translator_sv2 --version 0.7.0 --root ~/solo45-test/sv2bin --locked
+      - name: Stratum V2 blocks when the node stops, refuses or the pool is killed (both channel kinds)
+        run: |
+          bash tools/regtest.sh start
+          python3 tools/test_sv2_blocks.py
+      - name: Stratum V2 extended channels through the Translator Proxy
+        run: |
+          bash tools/sv2_regtest.sh start
+          python3 tools/test_sv2.py
+      - name: Stratum V2 standard channels
+        run: bash tools/test_sv2_standard.sh
+      - name: Stratum V2 payout change (new work at once; a late block on the older job still counts)
+        run: bash tools/test_sv2_repay.sh
+      - name: Stratum V2 when the node refuses a filtered job
+        run: python3 tools/test_sv2_refused.py
+      - name: IPC templates with blocks found over Stratum V2
+        run: TEST_MINE=SV2 python3 tools/test_ipc.py
       - name: Logs
         if: always()
         run: |
           for f in ~/solo45-test/core-regtest/pool.log ~/solo45-test/core-reject/pool.log ~/solo45-test/core-stallguard/pool.log \
                    ~/solo45-test/core-hardening/pool.log ~/solo45-test/core-ipc/pool.log \
-                   ~/solo45-test/core-resume-checks/pool.log; do
+                   ~/solo45-test/core-resume-checks/pool.log \
+                   ~/solo45-test/sv2-blocks/pool.log ~/solo45-test/core-sv2/pool.log ~/solo45-test/core-sv2/tproxy.log; do
             echo "== $f"; tail -n 40 "$f" 2>/dev/null || true
           done

@@ -32,7 +32,7 @@ fn err(code: i64, msg: &'static str) -> StratumError {
 /// What a job went out to this miner with: its difficulty and the payout its coinbase carries. A share is checked
 /// against these, not against the miner's current ones: after a payout address change the miner is still hashing
 /// the older job's coinbase until the new job reaches it, and such a share (or a block) must still count. A block
-/// found on the older job pays the address that job carried.
+/// found on the older job pays the address that job carried, as on Stratum V2.
 struct Sent {
     diff: f64,
     spk: Vec<u8>,

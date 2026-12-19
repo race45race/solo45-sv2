@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Load test: many fake miners on a spare Solo45 Core, on mainnet templates.
+"""Load test: many fake miners on a spare Solo45SV2, on mainnet templates.
 
 Start Core on spare ports with a tiny difficulty and a high per-address limit, e.g.
-  SOLO45_STRATUM_PORT=3347 SOLO45_API_PORT=3387 SOLO45_MAX_CONNS_PER_IP=500
-  SOLO45_START_DIFF=0.000001 SOLO45_MIN_DIFF=0.000001 ... solo45-core serve
-then: python3 tools/load_test.py <minutes> <miners> <core pid> <core log>
+  SOLO45_STRATUM_PORT=3347 SOLO45_API_PORT=3387 SOLO45_SV2_PORT=34264 SOLO45_MAX_CONNS_PER_IP=500
+  SOLO45_START_DIFF=0.000001 SOLO45_MIN_DIFF=0.000001 ... solo45-sv2 serve
+then: python3 tools/load_test.py <minutes> <v1 miners> <sv2 miners> <core pid> <core log> <sv2 authority key>
 
-The miners are threads that subscribe, authorize, keep up with every job and send a share about every 10 s. Every
-10 s the test samples Core's memory and CPU; at the end it reports those, how long Core took to get each job out to
-everyone (its own log lines), accepted and rejected shares, and whether every miner was still connected and sending.
+V1 miners are threads that subscribe, authorize, keep up with every job and send a share about every 10 s; SV2
+miners are `solo45-sv2 sv2-miner` processes (standard channels) sending a share about every 10 s. Every 10 s the
+test samples Core's memory and CPU; at the end it reports those, how long Core took to get each job out to everyone
+(its own log lines), the Stratum V2 new-block timing, accepted and rejected shares, and whether every miner was
+still connected and sending.
 """
-import json, os, random, sys, threading, time, urllib.request
+import json, os, random, socket, subprocess, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-MINUTES, N1, PID, LOG = float(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+MINUTES, N1, N2, PID, LOG, KEY = float(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5], sys.argv[6]
 sys.argv = [sys.argv[0], "127.0.0.1", "3347"]
 import test_miner as tm  # noqa: E402
 
@@ -70,6 +72,10 @@ def main():
     for t in threads:
         t.start()
         time.sleep(0.02)
+    core = os.path.expanduser("~/solo45-sv2/target/release/solo45-sv2")
+    shares_each = int(MINUTES * 6) + 5
+    procs = [subprocess.Popen([core, "sv2-miner", "127.0.0.1:34264", KEY, f"{ADDR}.sv2load{i:02d}", str(shares_each), "10"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for i in range(N2)]
     samples = []
     end = t0 + MINUTES * 60
     while time.time() < end:
@@ -78,7 +84,11 @@ def main():
         samples.append((time.time() - t0, rss, cpu))
     d = json.load(urllib.request.urlopen(API, timeout=10))
     stop.set()
+    for p in procs:
+        p.terminate()
     workers = d["workers"]
+    v1 = [w for w in workers if not w["agent"].startswith("sv2")]
+    sv2 = [w for w in workers if w["agent"].startswith("sv2")]
     now = d["now"]
     quiet = [w["name"] for w in workers if now - (w["last_share"] or 0) > 60]
     with open(LOG) as f:
@@ -96,8 +106,8 @@ def main():
     warn = [l for l in lines if " WARNING " in l or " ERROR " in l]
     dur = samples[-1][0]
     cpu_pct = 100 * (samples[-1][2] - cpu0) / dur
-    print(f"\n== {N1} miners for {dur / 60:.1f} min")
-    print(f"connected at the end: {len(workers)}; quiet for over 60 s: {len(quiet)} {quiet[:5]}")
+    print(f"\n== {N1} V1 + {N2} SV2 miners for {dur / 60:.1f} min")
+    print(f"connected at the end: {len(v1)} V1, {len(sv2)} SV2; quiet for over 60 s: {len(quiet)} {quiet[:5]}")
     print(f"shares from the V1 test miners: {stats['ok']} accepted, {stats['bad']} refused, {stats['errors']} miners stopped")
     print(f"Core counted: {d['pool']['accepted']} accepted, rejected {d['pool']['rejected']}")
     print(f"Core memory: {rss0:.0f} MB before, {min(s[1] for s in samples):.0f}-{max(s[1] for s in samples):.0f} MB during")
@@ -106,6 +116,7 @@ def main():
         full = [ms for n, ms, nb in sends if n >= N1]
         print(f"jobs sent to everyone: {len(full)} times, {min(full) if full else '-'}-{max(full) if full else '-'} ms "
               f"(median {sorted(full)[len(full) // 2] if full else '-'} ms); new blocks: {[ms for n, ms, nb in sends if nb]}")
+    print("Stratum V2 new-block timing:", d["pool"].get("sv2_switch"))
     print(f"warnings/errors in Core's log: {len(warn)}", warn[:3])
 
 

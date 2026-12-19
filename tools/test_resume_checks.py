@@ -19,7 +19,7 @@ sys.argv = [sys.argv[0], "127.0.0.1", str(STRATUM)]
 import test_miner as tm  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CORE = os.environ.get("CORE_BIN") or os.path.expanduser("~/solo45-core/target/release/solo45-core")
+CORE = os.environ.get("CORE_BIN") or os.path.expanduser("~/solo45-sv2/target/release/solo45-sv2")
 DATA = os.path.expanduser("~/solo45-test/core-resume-checks")
 BIN = os.path.expanduser("~/solo45-test/bitcoin-32.1/bin")
 NODE_DIR = os.path.expanduser("~/solo45-test/regtest-node")

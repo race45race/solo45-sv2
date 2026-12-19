@@ -20,7 +20,7 @@ sys.argv = [sys.argv[0], "127.0.0.1", str(STRATUM)]
 import test_miner as tm  # noqa: E402
 
 HOME = os.path.expanduser("~")
-CORE = os.environ.get("CORE_BIN") or os.path.join(HOME, "solo45-core/target/release/solo45-core")
+CORE = os.environ.get("CORE_BIN") or os.path.join(HOME, "solo45-sv2/target/release/solo45-sv2")
 DATA = os.path.join(HOME, "solo45-test/core-bip54")
 NODE = os.environ.get("BIP54_NODE_DIR") or os.path.join(HOME, "solo45-test/core-bip54-node")
 BIN = os.path.join(HOME, "solo45-test/bitcoin-32.1/bin")

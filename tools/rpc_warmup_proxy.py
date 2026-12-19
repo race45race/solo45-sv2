@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test stand-in between Solo45 Core and the regtest node: answers the first N calls of each given RPC method
+"""Test stand-in between Solo45SV2 and the regtest node: answers the first N calls of each given RPC method
 (submitblock unless given; several comma-separated) with bitcoind's "still starting up" error (RPC code -28), then
 forwards everything to the real node.
   python3 tools/rpc_warmup_proxy.py <listen port> <node port> <how many -28 answers> [method[,method...]]

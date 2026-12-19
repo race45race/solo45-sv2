@@ -14,7 +14,7 @@ STRATUM, API = 3353, 3393
 sys.argv = [sys.argv[0], "127.0.0.1", str(STRATUM)]
 import test_miner as tm  # noqa: E402
 
-CORE = os.path.expanduser("~/solo45-core/target/release/solo45-core")
+CORE = os.path.expanduser("~/solo45-sv2/target/release/solo45-sv2")
 DATA = os.path.expanduser("~/solo45-test/core-resume")
 BIN = os.path.expanduser("~/solo45-test/bitcoin-32.1/bin")
 NODE_DIR = os.path.expanduser("~/solo45-test/regtest-node")

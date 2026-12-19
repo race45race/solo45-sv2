@@ -1,6 +1,5 @@
-//! Templates straight from Bitcoin Core 32+ over its IPC mining interface (`-ipcbind=unix`), through the IPC client
-//! crate `bitcoin_core_sv2` (it comes from the Stratum V2 project and hands templates over as that project's Template
-//! Distribution messages; the pool's miners only ever see Stratum V1). Optional (SOLO45_IPC_SOCKET): the pool keeps
+//! Templates straight from Bitcoin Core 32+ over its IPC mining interface (`-ipcbind=unix`), through the Stratum V2
+//! reference crate `bitcoin_core_sv2` (Template Distribution Protocol). Optional (SOLO45_IPC_SOCKET): the pool keeps
 //! using getblocktemplate whenever IPC isn't connected, isn't current, or the template policy filters.
 //!
 //! Core pushes a template the moment a block arrives (prepared in advance) and again when fees rise, so a new
@@ -21,8 +20,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use stratum_core::parsers_sv2::TemplateDistributionOwned;
-use stratum_core::template_distribution_sv2::{CoinbaseOutputConstraintsOwned, RequestTransactionDataOwned};
+use stratum_apps::stratum_core::parsers_sv2::TemplateDistributionOwned;
+use stratum_apps::stratum_core::template_distribution_sv2::{
+    CoinbaseOutputConstraintsOwned, RequestTransactionDataOwned,
+};
 use tokio_util::sync::CancellationToken;
 
 /// A template from IPC, in getblocktemplate's shape.
@@ -306,7 +307,9 @@ async fn session(ipc: Arc<Ipc>, sock: PathBuf, chain: &str) -> Result<(), String
     result
 }
 
-fn pending_from(t: &stratum_core::template_distribution_sv2::NewTemplateOwned) -> Result<Pending, String> {
+fn pending_from(
+    t: &stratum_apps::stratum_core::template_distribution_sv2::NewTemplateOwned,
+) -> Result<Pending, String> {
     let height = bip34_height(t.coinbase_prefix.as_ref()).ok_or("no block height in the coinbase prefix")?;
     Ok(Pending {
         version: t.version,
