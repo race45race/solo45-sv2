@@ -2,3 +2,5 @@ target
 tools
 .git
 .github
+dashboard
+docs

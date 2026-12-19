@@ -21,3 +21,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker build -t solo45-sv2-test .
       - run: docker run --rm solo45-sv2-test version
+      - run: docker build -t solo45-sv2-dash-test dashboard
+      - name: The dashboard's node-free checks inside its image
+        run: docker run --rm solo45-sv2-dash-test python /app/offline_test.py

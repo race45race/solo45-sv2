@@ -1,0 +1,2135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Solo45</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Solo45">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0d1014">
+<link rel="icon" href="logo-mark.png" type="image/png">
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --panel-2: #f0f2f5; --line: #e2e5ea;
+  --text: #16191d; --muted: #646b75; --faint: #9aa1ab;
+  --accent: #e8850c; --datum: #2f6fdb; --gobrrr: #e8850c; --solo45: #0b8fa8; --other: #8a63d2;
+  --ok: #1f9d55; --warn: #c27c0e; --bad: #d64545;
+  --ok-bg: #e6f5ec; --warn-bg: #fdf3e1; --bad-bg: #fbe9e9;
+  --shadow: 0 1px 2px rgba(20,24,30,.06), 0 1px 1px rgba(20,24,30,.04);
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+  /* stat tile fills: bright in both themes, always with dark text */
+  --t-ink: #10141a; --t-orange: #f7931a; --t-sky: #5aa9ff; --t-green: #3ddc84;
+  --t-violet: #b08cff; --t-amber: #ffc53d; --t-teal: #3cc3dc;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d1014; --panel: #151a20; --panel-2: #1b2129; --line: #252c35;
+    --text: #e7ebf0; --muted: #98a2ae; --faint: #5f6873;
+    --accent: #f7931a; --datum: #5b9bff; --gobrrr: #f7931a; --solo45: #3cc3dc; --other: #a88bf0;
+    --ok: #3fbf74; --warn: #e3a33a; --bad: #f06a6a;
+    --ok-bg: #12301f; --warn-bg: #33270f; --bad-bg: #3a1717;
+    --shadow: none;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0d1014; --panel: #151a20; --panel-2: #1b2129; --line: #252c35;
+  --text: #e7ebf0; --muted: #98a2ae; --faint: #5f6873;
+  --accent: #f7931a; --datum: #5b9bff; --gobrrr: #f7931a; --solo45: #3cc3dc; --other: #a88bf0;
+  --ok: #3fbf74; --warn: #e3a33a; --bad: #f06a6a;
+  --ok-bg: #12301f; --warn-bg: #33270f; --bad-bg: #3a1717;
+  --shadow: none;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 1280px; margin: 0 auto; padding: 20px 16px 48px; }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.faint { color: var(--faint); }
+
+header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; letter-spacing: -.01em; }
+.brand-logo { width: 36px; height: 36px; display: block; }
+.brand .coin { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff;
+  display: grid; place-items: center; font-weight: 800; font-size: 15px; }
+.live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.live i { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+.live.on i { background: var(--ok); box-shadow: 0 0 0 0 var(--ok); animation: pulse 2s infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent); }
+  70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+
+.alerts { display: grid; gap: 8px; margin-bottom: 16px; }
+.alert { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-radius: 10px;
+  background: var(--warn-bg); color: var(--text); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
+.alert.bad { background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }
+.alert.found { background: var(--ok-bg); border-color: var(--ok); font-weight: 600; }
+.alert b { font-weight: 600; }
+
+/* tabs */
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: -6px 0 16px; overflow-x: auto; overflow-y: hidden; }
+.tabs a { font-weight: 600; font-size: 15px; color: var(--muted); text-decoration: none; padding: 8px 16px 10px;
+  border-bottom: 3px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+.tabs a:hover { color: var(--text); }
+.tabs a[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
+.tabs a:focus-visible { outline: 2px solid var(--solo45); outline-offset: -2px; border-radius: 6px; }
+[data-tab][hidden] { display: none !important; }
+
+/* the colored stat tiles on Home: one bright fill each, dark text on every one (readable in both themes) */
+.kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.kpi { --c: var(--t-orange); background: var(--c); color: var(--t-ink); border-radius: 14px; padding: 14px 16px 16px; min-width: 0; }
+.kpi .label { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; opacity: .75; margin-bottom: 6px; }
+.kpi .label a { color: inherit; }
+.kpi .value { font-size: 28px; font-weight: 750; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.kpi .value small { font-size: 15px; font-weight: 600; margin-left: 3px; }
+.kpi .sub { margin-top: 6px; font-size: 12px; opacity: .8; display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.kpi .kwh-link { color: inherit; }
+.kpi.t1 { --c: var(--t-orange); } .kpi.t2 { --c: var(--t-sky); } .kpi.t3 { --c: var(--t-green); }
+.kpi.t4 { --c: var(--t-violet); } .kpi.t5 { --c: var(--t-amber); } .kpi.t6 { --c: var(--t-teal); }
+.found-box { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.found-box .count { font-size: 44px; font-weight: 750; color: var(--solo45); line-height: 1; font-variant-numeric: tabular-nums; }
+tr.mrow { cursor: pointer; }
+tr.mrow:hover td { background: var(--panel-2); }
+tr.mrow:focus-visible { outline: 2px solid var(--solo45); outline-offset: -2px; }
+.caret { display: inline-block; width: 12px; color: var(--faint); font-size: 10px; transition: transform .15s; }
+tr.mrow.open .caret { transform: rotate(90deg); }
+tr.mdetail td { background: var(--panel-2); white-space: normal; padding: 12px 14px; }
+.dgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px 18px; }
+.dgrid > div { display: grid; gap: 1px; min-width: 0; }
+.dgrid .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.dgrid .v { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.leader { background: color-mix(in srgb, var(--t-amber) 25%, transparent); color: var(--warn); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-shadow: var(--shadow); min-width: 0; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: 0; }
+.split { display: flex; height: 6px; border-radius: 3px; overflow: hidden; margin-top: 10px; background: var(--panel-2); }
+.split span { display: block; height: 100%; }
+
+.grid2 { display: grid; grid-template-columns: 1fr 1.25fr; gap: 12px; margin-bottom: 12px; }
+h2 { font-size: 13px; font-weight: 600; margin: 0 0 12px; display: flex; align-items: baseline; gap: 8px; }
+h2 .muted { font-weight: 400; font-size: 12px; }
+
+.tl { display: grid; gap: 7px; }
+.tl-row { display: grid; grid-template-columns: 120px 1fr 64px; gap: 10px; align-items: center; font-size: 12.5px; }
+.tl-row .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-bar { height: 8px; background: var(--panel-2); border-radius: 4px; position: relative; overflow: hidden; }
+.tl-bar span { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; min-width: 3px; }
+.tl-row .t { text-align: right; }
+.tl-note { font-size: 12px; color: var(--muted); margin-top: 10px; }
+.bigblock { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.bigblock .n { font-size: 24px; font-weight: 650; letter-spacing: -.02em; }
+.flash { animation: flash 1.6s ease-out; }
+@keyframes flash { 0% { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); } 100% { background: var(--panel); } }
+
+.chart svg { width: 100%; height: 190px; display: block; }
+.chart .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 6px; flex-wrap: wrap; }
+
+.tablewrap { overflow-x: auto; margin: 0 -16px; padding: 0 16px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; font-weight: 500; font-size: 11.5px; color: var(--muted); padding: 0 10px 8px; white-space: nowrap; border-bottom: 1px solid var(--line); }
+td { padding: 9px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+th.r, td.r { text-align: right; }
+td.first, th.first { padding-left: 0; }
+.mname { font-weight: 600; }
+.mname a { color: inherit; text-decoration: none; }
+.mname a:hover { text-decoration: underline; }
+.msub { font-size: 11.5px; color: var(--muted); }
+.pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 2px 8px; border-radius: 999px; font-weight: 500; }
+.pill.ok { background: var(--ok-bg); color: var(--ok); }
+.pill.warn { background: var(--warn-bg); color: var(--warn); }
+.pill.offline { background: var(--bad-bg); color: var(--bad); }
+.pill.resting { background: var(--line, rgba(128,128,128,.18)); color: var(--muted, #8b8f98); }
+.pool-tag { font-size: 12px; }
+.hbar { width: 70px; height: 5px; background: var(--panel-2); border-radius: 3px; margin-top: 4px; margin-left: auto; overflow: hidden; }
+.hbar span { display: block; height: 100%; border-radius: 3px; }
+.hot { color: var(--warn); }
+.group-row td { background: var(--panel-2); font-size: 12px; font-weight: 600; padding-top: 6px; padding-bottom: 6px; }
+.group-row td .muted { font-weight: 400; }
+
+.blocks td { font-size: 12.5px; }
+.pol-rules { display: grid; gap: 6px; font-size: 13px; }
+.pol-rules label { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+select { max-width: 100%; }  /* long option texts must not make the page wider than a phone screen */
+.nt-list { display: grid; gap: 6px; font-size: 13px; }
+.nt-list label { display: block; }
+.nt-list input[type=number] { font: inherit; font-size: 12.5px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: inherit; }
+.pol-rules select { font: inherit; font-size: 12.5px; padding: 2px 4px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: inherit; }
+.pol-rules input[type=number] { font: inherit; font-size: 12.5px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: inherit; }
+.kwh-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 2px; cursor: pointer; }
+.kwh-link:hover { text-decoration-style: solid; }
+
+button.btn { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }
+button.btn.primary { background: var(--solo45); border-color: var(--solo45); color: #fff; font-weight: 600; }
+button.btn:disabled { opacity: .55; cursor: default; }
+button.btn.small { font-size: 12px; padding: 3px 9px; }
+.ai-foot { font-size: 12px; color: var(--muted); margin-top: 8px; display: flex; gap: 12px; flex-wrap: wrap; }
+.setting-ctl { display: flex; gap: 6px; align-items: center; }
+.setting-ctl select, .setting-ctl input { font: inherit; font-size: 12.5px; padding: 3px 6px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+.setting-ctl input { width: 90px; }
+.setting-ctl input[type=checkbox] { width: auto; margin: 0 4px 0 0; vertical-align: -2px; }
+.chipgrid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; max-width: min(560px, calc(100vw - 72px)); }
+.chiphd { margin: 0 0 6px; max-width: min(560px, calc(100vw - 72px)); }
+.chipgrid .chip { border: 1px solid var(--line); border-radius: 8px; padding: 5px 4px; text-align: center; background: var(--panel-2); }
+.chipgrid .chip span { display: block; font-size: 10.5px; color: var(--muted); }
+.chipgrid .chip b { font-family: var(--mono); font-size: 15px; font-variant-numeric: tabular-nums; }
+.chipgrid .chip.warm { background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+.chipgrid .chip.hot { background: var(--bad-bg); border-color: var(--bad); }
+.chipgrid .chip.hot b { color: var(--bad); }
+@media (max-width: 520px) { .chipgrid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.feed { font-family: var(--mono); font-size: 12.5px; max-height: 360px; overflow-y: auto; display: grid; gap: 1px; }
+.feed .row { display: grid; grid-template-columns: 70px 84px 1fr 16px; gap: 10px; padding: 3px 6px; border-radius: 5px; align-items: center; }
+.feed .row .val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed .row.new { animation: flash 1.2s ease-out; }
+.feed .row.bad { color: var(--bad); }
+.feed .row.best { background: color-mix(in srgb, var(--solo45) 16%, transparent); font-weight: 600; }
+.feed .row.block { background: var(--ok-bg); color: var(--ok); font-weight: 700; }
+.spark { display: block; margin: 3px 0 0 auto; }
+.stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }  /* chart + luck card share the right column */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 16px; }
+.stat .label { font-size: 12px; color: var(--muted); }
+.stat .v { font-size: 18px; font-weight: 650; margin-top: 2px; }
+.stat .s { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.meter { height: 8px; background: var(--panel-2); border-radius: 4px; overflow: hidden; margin: 8px 0 4px; }
+.meter span { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.journey { margin: 2px 0 12px; }
+.journey .jt { font-size: 13px; font-weight: 600; }
+.journey .jbar { position: relative; height: 10px; background: var(--panel-2); border-radius: 5px; margin: 20px 0 8px; }
+.journey .jbar > span { display: block; height: 100%; border-radius: 5px; background: linear-gradient(90deg, var(--ok), var(--solo45)); transition: width .6s; }
+.journey .jexp { position: absolute; top: -5px; bottom: -5px; border-left: 2px dashed var(--muted); }
+.journey .jexp::after { content: "expected"; position: absolute; left: 4px; top: -12px; font-size: 10px; color: var(--muted); white-space: nowrap; }
+.journey .js { font-size: 12px; color: var(--muted); line-height: 1.55; }
+.journey .js b { color: var(--solo45); font-weight: 600; }
+.show-sm { display: none; }
+@media (max-width: 700px) {
+  .hide-sm { display: none; }
+  .show-sm { display: block; }  /* shares and mining block, folded under Uptime when their columns are hidden */
+  .wrap { padding: 12px 10px 32px; }
+  .card { padding: 12px; }
+  .tablewrap { margin: 0 -12px; padding: 0 12px; }
+  td, th { padding-left: 6px; padding-right: 6px; }
+  .feed .row { grid-template-columns: 62px 70px 1fr 14px; gap: 6px; }
+}
+#confetti { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 50; }
+#celebrate { position: fixed; inset: 0; z-index: 49; display: none; place-items: center; padding: 16px;
+  background: color-mix(in srgb, var(--bg) 70%, transparent); }
+#celebrate.on { display: grid; }
+#celebrate .box { background: var(--panel); border: 2px solid var(--ok); border-radius: 18px; padding: 28px 32px; max-width: 520px;
+  text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,.35); animation: pop .5s cubic-bezier(.2,1.6,.4,1); }
+#celebrate h1 { margin: 0 0 6px; font-size: clamp(26px, 6vw, 44px); letter-spacing: -.02em; color: var(--ok); white-space: nowrap; }
+#celebrate .big { font-size: 20px; font-weight: 650; margin: 10px 0; }
+#celebrate p { color: var(--muted); margin: 6px 0; }
+@keyframes pop { from { transform: scale(.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+.feed-head { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.duo { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); gap: 12px; margin-bottom: 12px; align-items: stretch; }
+.duo > .card { display: flex; flex-direction: column; min-width: 0; }
+.duo .feed { flex: 1 1 0; min-height: 360px; max-height: none; }  /* Live shares fills down to Best share today */
+.duo .feed .row { grid-template-columns: 62px 84px minmax(0, 1fr) 16px; }
+footer { margin-top: 20px; font-size: 12px; color: var(--faint); display: flex; gap: 16px; flex-wrap: wrap; }
+footer button { background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 6px; padding: 2px 8px; font: inherit; cursor: pointer; }
+body.privacy .sensitive { filter: blur(6px); }
+
+@media (max-width: 1200px) {
+  .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 1000px) {
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid2 { grid-template-columns: 1fr; }
+  .duo { grid-template-columns: 1fr; }
+  .duo .feed { flex: none; min-height: 0; max-height: 360px; }
+}
+@media (max-width: 520px) {
+  .kpi .value { font-size: 23px; }
+  .spark { width: 52px; }  /* the miners table fits a phone without sideways scrolling */
+  #miners td.first { white-space: normal; }
+  .kpi { padding: 12px 13px 13px; }
+  .tabs a { padding: 8px 12px 10px; }
+  .tl-row { grid-template-columns: 90px 1fr 56px; }
+}
+</style>
+</head>
+<body>
+<canvas id="confetti"></canvas>
+<div id="celebrate" role="dialog" aria-live="assertive">
+  <div class="box">
+    <div style="font-size:44px;line-height:1">🎉</div>
+    <h1>BLOCK FOUND!</h1>
+    <div class="big" id="celWhat"></div>
+    <p id="celDetail"></p>
+    <p class="faint" id="celNote"></p>
+    <button class="btn primary" id="celClose" type="button" style="margin-top:14px">Woohoo! Close</button>
+  </div>
+</div>
+<div class="wrap">
+  <header>
+    <div class="brand"><img class="brand-logo" src="logo-mark.png" alt="">Solo45</div>
+    <span class="live" id="live"><i></i><span>connecting…</span></span>
+  </header>
+
+  <nav class="tabs" aria-label="Dashboard sections">
+    <a href="#home" data-link="home">Home</a>
+    <a href="#details" data-link="details">Details</a>
+    <a href="#settings" data-link="settings">Settings</a>
+  </nav>
+
+  <div class="alerts" id="alerts"></div>
+
+  <div data-tab="home">
+  <section class="card setup" id="setupCard" style="display:none;margin-bottom:12px">
+    <h2>Set your payout address</h2>
+    <div class="ai-foot" style="margin:0 0 10px">Solo45 needs a Bitcoin address to pay a block reward to. Until you set one, only miners with their own address in the username can connect.</div>
+    <div class="setting-ctl" style="flex-wrap:wrap">
+      <input type="text" id="setupAddr" placeholder="bc1q…" autocomplete="off" spellcheck="false" style="width:min(460px,100%)">
+      <button class="btn primary" id="setupSave" type="button">Save address</button>
+      <span class="muted" id="setupNote"></span>
+    </div>
+  </section>
+
+  <section class="kpis">
+    <div class="kpi t1">
+      <div class="label">Fleet hashrate</div>
+      <div class="value" id="kTotal">—</div>
+      <div class="sub" id="kPools"></div>
+    </div>
+    <div class="kpi t2">
+      <div class="label">Mining block</div>
+      <div class="value" id="kBlock">—</div>
+      <div class="sub" id="kBlockSub"></div>
+    </div>
+    <div class="kpi t3">
+      <div class="label"><span id="kOddsLabel">Chance today</span> · <a href="odds" title="Your fleet's odds, said many ways">odds</a></div>
+      <div class="value" id="kOdds">—</div>
+      <div class="sub" id="kOddsYear"></div>
+    </div>
+    <div class="kpi t4">
+      <div class="label">Best share today</div>
+      <div class="value" id="kBest">—</div>
+      <div class="sub" id="kBestSub"></div>
+    </div>
+    <div class="kpi t5">
+      <div class="label">Power</div>
+      <div class="value" id="kPower">—</div>
+      <div class="sub" id="kEff"></div>
+    </div>
+    <div class="kpi t6">
+      <div class="label">Miners online</div>
+      <div class="value" id="kOnline">—</div>
+      <div class="sub" id="kOnlineSub"></div>
+    </div>
+  </section>
+
+  <div class="card chart" style="margin-bottom:12px">
+    <h2>Hashrate <span class="muted" id="chartRange">last 24 hours</span></h2>
+    <svg id="chart" viewBox="0 0 600 190" preserveAspectRatio="none" role="img" aria-label="Hashrate history"></svg>
+    <div class="legend" id="legend"></div>
+  </div>
+
+  <section class="card" style="margin-bottom:12px">
+    <h2>Miners <span class="muted" id="minerCount"></span></h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th class="first">Miner</th><th>Status</th>
+          <th class="r">Hashrate</th>
+          <th class="r" title="Now (chip / VR), and the last 24 hours: chip line solid, VR line faint">Temp</th><th class="r hide-sm">Power</th><th class="r hide-sm" title="Best since the miner restarted / all time">Best share</th>
+        </tr></thead>
+        <tbody id="miners"></tbody>
+      </table>
+    </div>
+    <div class="ai-foot" style="margin:8px 0 0">Click a miner for its pool, efficiency, cost, shares, block and uptime.</div>
+  </section>
+
+  <section class="card" style="margin-bottom:12px" id="foundCard">
+    <div class="found-box">
+      <div class="count" id="foundCount">0</div>
+      <div><h2 style="margin:0 0 4px">Blocks found by Solo45</h2><div class="muted" id="foundNote">When one of your miners finds a block, it shows here. Keep hashing.</div></div>
+    </div>
+  </section>
+  </div>
+
+  <div data-tab="details" hidden>
+  <section class="duo">
+  <div class="card">
+    <h2>Live shares <span class="muted">newest first · share value / the bar it had to beat</span></h2>
+    <div class="feed-head" id="feedHead"></div>
+    <div class="feed" id="feed"><span class="faint">Waiting for shares…</span></div>
+  </div>
+
+  <div class="card" id="roundCard">
+    <h2>Best share by miner <span class="muted" id="roundSince"></span></h2>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:8px">
+      <button class="btn small primary" id="roundReset" type="button">Refresh</button>
+      <span class="muted" id="roundNote">starts a new round for every miner</span>
+    </div>
+    <div class="journey" id="roundJourney" style="display:none"></div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="first">Miner</th><th class="r">This round</th><th class="r">When</th><th class="r">Today</th><th class="r" title="The highest best share seen for this miner: its own record, or the best of any day seen here (a Braiins or Avalon miner resets its own record when it restarts)">All time</th></tr></thead>
+        <tbody id="roundRows"></tbody>
+      </table>
+    </div>
+  </div>
+  </section>
+
+  <section class="card" style="margin-bottom:12px">
+    <h2>Best share today <span class="muted" id="btNote">typical = the best share you'd expect from the hashes each miner has done today</span></h2>
+    <div class="feed-head" id="btFleet"></div>
+    <div class="journey" id="btJourney" style="display:none"></div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="first">Miner</th><th class="r">Best today</th><th class="r">When</th><th class="r">Typical so far</th><th class="r">vs typical</th><th>Luck</th></tr></thead>
+        <tbody id="btRows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" style="margin-bottom:12px;display:none" id="tuneCard">
+    <h2>Tuning report <span class="muted">suggestions only: nothing here changes your miners</span></h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th class="first">Miner</th><th class="r">Setting</th><th class="r hide-sm">J/TH</th><th class="r">Chip / VR</th>
+          <th class="r" title="How fast the chip's own error counter climbs (last 15 minutes). The total since restart says little; a fast climb means the chip is struggling at this setting.">Chip errors</th>
+          <th class="r" title="Work Solo45 counted from this miner's shares over the last hour, vs what it reports. Swings about ±10% with share luck.">Pool sees</th><th>Suggestion</th>
+        </tr></thead>
+        <tbody id="tuneRows"></tbody>
+      </table>
+    </div>
+    <div id="tuneHistWrap" style="display:none;margin-top:16px">
+      <h2 style="font-size:14px">Tuning history <span class="muted">each speed or voltage change: settled readings before, 40 minutes after, and now</span></h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th class="first">When</th><th>Miner</th><th>Change</th><th>Before</th><th>40 min after</th><th>Now</th></tr></thead>
+          <tbody id="tuneHistRows"></tbody>
+        </table>
+      </div>
+      <div class="ai-foot" style="margin:6px 0 0">Each cell: chip / power stage °C · fan · watts · chip errors a minute · how much of its work Solo45 saw. "Now" shows on a miner's latest change while that setting is in use. <a href="#" id="tuneHistMore" style="color:var(--solo45)"></a></div>
+    </div>
+    <div class="ai-foot" style="margin:8px 0 0">For Bitaxe-type miners (AxeOS). Limits used: power stage (VR) 80 °C on a Gamma and 90 °C on a Hex, chip 67 °C. Change one thing at a time on the miner's own page and give it 30 minutes before judging: the pool's count needs time to settle. When a lower voltage makes a miner's errors jump, the report remembers the last good voltage as its floor and won't suggest going below it; you can also set or forget a floor with the button. Braiins OS miners tune themselves.</div>
+  </section>
+
+  <section class="card" style="margin-bottom:12px;display:none" id="avalonCard">
+    <h2>Avalon controls <span class="muted">fan and work mode for Canaan Avalon miners (a change applies right away), and each chip's temperature</span></h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="first">Miner</th><th class="r">Fan now</th><th class="r" title="Average of its chips / hottest chip">Chips avg / max</th><th class="r">Hashrate</th></tr></thead>
+        <tbody id="avalonRows"></tbody>
+      </table>
+    </div>
+    <div class="ai-foot" style="margin:8px 0 0"><span>Miner auto: the miner runs its fan as slowly as it can until its chips average about 90 °C (quiet, but hot). Hold °C: the dashboard adjusts the fan once a minute to keep the chip average near that temperature (a few minutes to settle; at its 15% minimum fan a cool room can keep it below the target, and at 85 °C the fan goes to 100%). Fixed %: one fan speed. Cooler chips usually give a little more hashrate, for more fan noise. The dashboard must be running to hold a temperature; if the miner restarts, the dashboard sets the fan again. Changing the work mode makes the miner re-tune for a few minutes.</span></div>
+  </section>
+
+  <section class="card" style="margin-bottom:12px;display:none" id="payoutCard">
+    <h2>Pool payouts <span class="muted">what your watched addresses received, checked every 30 minutes</span></h2>
+    <div id="payoutBox"></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card" id="blockCard">
+      <h2>Latest block <span class="muted">how fast your miners switched</span></h2>
+      <div class="bigblock"><span class="n num" id="bH">—</span><span class="muted" id="bWhen"></span></div>
+      <div class="tl" id="timeline"></div>
+      <div class="tl-note" id="tlNote"></div>
+    </div>
+    <div class="stack">
+      <div class="card">
+        <h2>Luck &amp; work <span class="muted">how much hashing you've done compared with what a block takes</span></h2>
+        <div id="workBox"><span class="faint">Collecting…</span></div>
+        <div class="journey" id="monthJourney" style="display:none;margin-top:16px"></div>
+        <h2 style="margin-top:16px">Best share history <span class="muted">each day's winner</span></h2>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th class="first">Day</th><th class="r">Best</th><th>Miner</th><th class="r">vs typical</th><th>Luck</th></tr></thead>
+            <tbody id="histRows"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" style="margin-bottom:12px">
+    <h2>Network &amp; node <span class="muted" id="nodeNote"></span></h2>
+    <div class="stats" id="nodeStats"><span class="faint">Asking your node…</span></div>
+  </section>
+
+  <section class="card blocks">
+    <h2>Recent blocks <span class="muted">new work = node accepts block → pool sends new work</span></h2>
+    <div class="feed-head" id="switchStats"></div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="first">Height</th><th>Seen</th><th class="r">Gap</th><th class="r">Solo45 new work</th><th class="r" id="thDatum">Datum new work</th><th class="r" id="thGobrrr">Go Brrr new work</th><th class="r">Miners on new block</th></tr></thead>
+        <tbody id="blocks"></tbody>
+      </table>
+    </div>
+    <div class="ai-foot" style="margin:8px 0 0"><a href="odds" style="color:var(--solo45)">Your block odds, said many ways →</a></div>
+  </section>
+  </div>
+
+  <div data-tab="settings" hidden>
+  <section class="card" style="margin-bottom:12px">
+    <h2>Solo45 settings</h2>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
+      <label for="refreshS">Typical interval between job updates:</label>
+      <input type="number" id="refreshS" min="1" max="120" step="1" style="width:70px"> <span>seconds</span>
+      <button class="btn small" id="refreshSave" type="button">Save</button>
+      <span class="muted" id="refreshNote"></span>
+    </div>
+    <div class="ai-foot" style="margin:0 0 14px">How often Solo45 sends fresh work with the latest transactions on the same block (1–120 s). New blocks are always sent instantly no matter what this is set to. Shorter picks up new fees sooner; longer means fewer job changes.</div>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
+      <label for="guardS">Stall guard:</label>
+      <input type="number" id="guardS" min="0" max="600" step="5" style="width:70px"> <span>seconds (0 = off)</span>
+      <button class="btn small" id="guardSave" type="button">Save</button>
+      <span class="muted" id="guardNote"></span>
+    </div>
+    <div class="ai-foot" style="margin:0 0 14px" id="guardFoot">If your node has seen a new block announced but one peer still hasn't sent it after this long, Solo45 disconnects that peer so the node gets the block elsewhere. Bitcoin Core on its own waits 10 minutes, which your miners would spend on an old block.</div>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
+      <label for="payAddr">Payout address:</label>
+      <input type="text" id="payAddr" class="sensitive" autocomplete="off" spellcheck="false" style="width:min(420px,100%)">
+      <button class="btn small" id="paySave" type="button">Save</button>
+      <span class="muted" id="payNote"></span>
+    </div>
+    <div class="ai-foot" style="margin:0 0 6px">Where a found block's reward goes. Your node checks the address before it's saved.</div>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
+      <label><input type="checkbox" id="payForce"> <b>Always pay my address</b></label>
+      <span class="muted" id="payForceNote"></span>
+    </div>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
+      <label><input type="checkbox" id="emptyFirst"> <b>Empty block first</b></label>
+      <span class="muted" id="emptyFirstNote">on a new block, miners get coinbase-only work at once, then the full template after</span>
+      <input type="number" id="emptyHold" min="1" max="40" step="1" style="width:60px" aria-label="Seconds on the empty template"> <span class="muted">s (1 to 40; applies from the next block)</span>
+      <span class="muted" id="emptyHoldNote"></span>
+    </div>
+    <div class="ai-foot" style="margin:0 0 14px">On: every miner pays the address above, whatever its username says, so nobody else on your network can mine to their own address on your pool. Off: a miner with a Bitcoin address at the start of its username (address.name) pays that address instead, handy for a friend's miner.</div>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
+      <label for="kwhPrice">Electricity price:</label>
+      <input type="text" id="kwhCur" maxlength="3" aria-label="Currency symbol" style="width:44px;text-align:center">
+      <input type="number" id="kwhPrice" min="0" max="5" step="0.001" style="width:90px"> <span>per kWh</span>
+      <button class="btn small" id="kwhSave" type="button">Save</button>
+      <span class="muted" id="kwhNote"></span>
+    </div>
+    <div class="ai-foot" style="margin:0 0 14px">Used for the cost per day and per month. The power is what the miners report, which is usually a little below what they draw from the wall.</div>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
+      <label for="addIp">Add a miner by IP:</label>
+      <input type="text" id="addIp" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.1.50" style="width:150px">
+      <button class="btn small" id="addIpBtn" type="button">Add</button>
+      <span class="muted" id="addIpNote" role="status"></span>
+    </div>
+    <div id="extraMiners" style="display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px"></div>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
+      <label for="payBch">Payouts to watch:</label>
+      <input type="text" id="payBch" class="sensitive" placeholder="Bitcoin Cash address (bitcoincash:q…)" autocomplete="off" spellcheck="false" style="width:300px">
+      <input type="text" id="payBtc" class="sensitive" placeholder="Bitcoin address (bc1…)" autocomplete="off" spellcheck="false" style="width:300px">
+      <button class="btn small" id="payWatchSave" type="button">Save</button>
+      <span class="muted" id="payWatchNote" role="status"></span>
+    </div>
+    <div class="ai-foot" style="margin:0 0 14px">Shows what other pools paid you (the Payouts card on Details). Off until you enter an address: then the dashboard asks a public server every 30 minutes what that address received (a Bitcoin Cash Electrum server, or mempool.space for Bitcoin). That server learns the address; nothing else leaves your network. Leave both empty to turn it off.</div>
+    <div class="ai-foot" style="margin:0 0 14px">For a miner on another pool. Miners on Solo45 show up by themselves. The dashboard reads Bitaxe (AxeOS), Braiins OS, Thor OS, MARA and stock Bitmain firmware, and asks the miner first, so only an address that answers like a miner is saved.</div>
+    <h2>Share difficulty per miner <span class="muted">only changes how often a miner sends shares, not your chance of a block</span></h2>
+    <div class="setting-ctl" id="soloAll" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px">
+      <span>All miners</span>
+      <select><option value="auto">Automatic</option><option value="share_seconds" selected>Seconds per share</option><option value="diff">Fixed difficulty</option></select>
+      <input type="number" min="0" step="any" placeholder="e.g. 10" style="width:90px">
+      <button class="btn small" type="button">Apply to all</button>
+      <span class="muted" id="soloAllNote" role="status"></span>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="first">Miner</th><th>Setting</th><th class="r">Difficulty now</th><th class="r">Time per share</th><th class="r">Shares</th><th>Change</th></tr></thead>
+        <tbody id="soloWorkers"></tbody>
+      </table>
+    </div>
+    <div class="ai-foot" id="soloNote"></div>
+  </section>
+
+  <section class="card" id="sv2Card" hidden style="margin-bottom:12px">
+      <h2 style="margin:0 0 6px">Stratum V2 <span class="muted">an encrypted mining port; miners check this pool's key</span></h2>
+      <div class="alert bad" id="sv2Err" style="display:none;margin:0 0 8px"></div>
+      <div class="ai-foot" style="margin:0 0 6px">Port <b class="num" id="sv2Port">-</b> · authority key (miners and proxies pin it):</div>
+      <div class="num" id="sv2Key" style="word-break:break-all;font-size:13px">-</div>
+      <div class="ai-foot" style="margin:6px 0 0">Braiins OS pool URL:</div>
+      <div class="num" id="sv2Url" style="word-break:break-all;font-size:13px">-</div>
+      <div class="ai-foot" style="margin:6px 0 0">Bitaxes (AxeOS 2.15+): Stratum V2 pool, this Umbrel's IP, the port above and the key.
+        Stratum V1 miners use port <b class="num" id="sv2V1">-</b>.</div>
+      <div class="ai-foot" id="sv2Who" style="margin:8px 0 0;line-height:1.7"></div>
+      <div class="ai-foot" id="sv2Chk" style="margin:4px 0 0;line-height:1.7"></div>
+    </section>
+
+  <section class="card" id="tplCard" hidden style="margin-bottom:12px">
+      <div class="ai-foot" id="tplIpc" style="margin:0;line-height:1.7"></div>
+    </section>
+
+  <section class="card" id="policyCard" style="margin-bottom:12px">
+    <h2>Template policy <span class="muted">which transactions go into blocks Solo45 builds; your node's own relay rules still apply first</span></h2>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:10px">
+      <label for="polMode">Mode:</label>
+      <select id="polMode">
+        <option value="off">Off: use the node's template as it is</option>
+        <option value="watch">Watch only: every rule only counts, nothing is left out</option>
+        <option value="filter">On: Filter rules leave transactions out, Watch rules only count</option>
+      </select>
+    </div>
+    <div class="pol-rules">
+      <label><select data-rule="inscriptions"></select> Inscriptions / Ordinals <span class="muted">data in taproot witness envelopes (images, BRC-20…)</span></label>
+      <label><select data-rule="runes"></select> Runes <span class="muted">token transactions (OP_RETURN OP_13)</span></label>
+      <label><select data-rule="opreturn"></select> OP_RETURN data over <input type="number" id="polOpBytes" min="0" max="100000" step="1" style="width:80px"> bytes <span class="muted">Knots uses 42 or 83</span></label>
+      <label><select data-rule="baremultisig"></select> Bare multisig <span class="muted">data stored as fake multisig outputs (Stamps)</span></label>
+      <label><select data-rule="minfee"></select> Fee rate below <input type="number" id="polMinFee" min="0" max="1000" step="0.1" style="width:70px"> sat/vB <span class="muted">per package: a low-fee parent stays when its child pays enough for both</span></label>
+    </div>
+    <div class="setting-ctl" style="margin:8px 0 12px">
+      <button class="btn small" id="polSave" type="button">Save policy</button>
+      <span class="muted" id="polNote"></span>
+    </div>
+    <div class="feed-head" id="polNow"></div>
+    <div class="tablewrap" id="polPeriodsWrap" style="margin-bottom:12px;display:none">
+      <table>
+        <thead><tr><th class="first">Totals</th><th class="r">Blocks</th><th class="r">Skipped</th><th class="r">Fees skipped</th><th class="r">Share of fees</th><th class="r">Watch rules would skip</th></tr></thead>
+        <tbody id="polPeriods"></tbody>
+      </table>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="first">Block</th><th class="r">Transactions</th><th class="r">Skipped</th><th class="r">Fees skipped</th><th class="r">Watch rules</th><th>Why</th></tr></thead>
+        <tbody id="polRows"></tbody>
+      </table>
+    </div>
+    <div class="ai-foot" id="polFoot">Skipped transactions only give up their fees; the block reward itself doesn't change. A transaction that spends a skipped one is skipped too. The fee rule judges packages the way your node does, so a low-fee parent stays when its child pays enough for both. Watch rules only count what they would skip, so you can see what a rule would cost before switching it to Filter. Every filtered job is still checked by your node, and if a check ever fails Solo45 mines the node's own template for that block.</div>
+  </section>
+
+  <section class="card" id="notifyCard" style="margin-bottom:12px">
+    <h2>Phone alerts <span class="muted">push notifications through the free ntfy app, no account needed</span></h2>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:8px">
+      <label for="ntTopic">Topic:</label>
+      <input type="text" id="ntTopic" class="sensitive" maxlength="64" autocomplete="off" spellcheck="false" style="width:230px">
+      <button class="btn small" id="ntNew" type="button">New random topic</button>
+    </div>
+    <div class="nt-list" style="margin-bottom:8px">
+      <label><input type="checkbox" id="ntOn"> <b>Send alerts</b></label>
+      <label><input type="checkbox" data-nt="block"> Block found 🎉</label>
+      <label><input type="checkbox" data-nt="best"> New best share ever</label>
+      <label><input type="checkbox" data-nt="offline"> A miner stops answering, or switches to its backup pool</label>
+      <label><input type="checkbox" data-nt="hot"> A miner runs hot</label>
+      <label><input type="checkbox" data-nt="node"> Node or Solo45 trouble <span class="muted">node behind or not answering, Solo45 down, a failed block check</span></label>
+      <label><input type="checkbox" data-nt="weekly"> Weekly report <span class="muted">Sunday morning: each miner's average hashrate, time online, rejects, power cost and best share of the week</span></label>
+      <label>Warn after <input type="number" id="ntMin" min="1" max="240" step="1" style="width:60px"> minutes <span class="muted">problems that fix themselves sooner stay quiet; you also get a short all-clear</span></label>
+    </div>
+    <details style="margin-bottom:8px">
+      <summary class="muted">Your own ntfy server (optional)</summary>
+      <div class="setting-ctl" style="flex-wrap:wrap;margin-top:6px">
+        <label for="ntServer">Server:</label>
+        <input type="text" id="ntServer" maxlength="200" spellcheck="false" style="width:220px" placeholder="https://ntfy.sh">
+        <label for="ntToken">Access token:</label>
+        <input type="password" id="ntToken" maxlength="200" autocomplete="off" style="width:180px">
+      </div>
+    </details>
+    <div class="setting-ctl" style="flex-wrap:wrap">
+      <button class="btn small" id="ntSave" type="button">Save alerts</button>
+      <button class="btn small" id="ntTest" type="button">Send test</button>
+      <button class="btn small" id="ntWeek" type="button">Send this week's report now</button>
+      <span class="muted" id="ntNote"></span>
+    </div>
+    <div class="feed-head" id="ntLog" style="margin-top:8px"></div>
+    <div class="ai-foot" id="ntHelp"><span>1. Install <b>ntfy</b> on your phone (Android or iPhone). 2. In the app, tap + and subscribe to your topic<span id="ntSub" class="sensitive"></span>. 3. Save here and press Send test. Anyone who knows the topic can read your alerts, so keep the random name private. Alerts only contain miner names, block heights and share sizes, never your address.</span></div>
+  </section>
+
+  <section class="card" id="backupCard" style="margin-bottom:12px">
+    <h2>Backup &amp; restore <span class="muted">all your settings in one file, for a reinstall or a new Umbrel</span></h2>
+    <div class="setting-ctl" style="flex-wrap:wrap">
+      <button class="btn small" id="bkSave" type="button">Download settings</button>
+      <button class="btn small" id="bkLoad" type="button">Restore from a file…</button>
+      <input type="file" id="bkFile" accept=".json,application/json" hidden>
+      <span class="muted" id="bkNote"></span>
+    </div>
+    <div class="ai-foot" style="margin:6px 0 0"><span>The file holds your payout address and the "Always pay my address" switch, per-miner difficulty, template policy, job and stall-guard timing, electricity price, and phone-alert settings including the topic, so keep it private. It doesn't include an ntfy access token, statistics or logs. Restoring adds and replaces those settings; miners that aren't in the file keep theirs.</span></div>
+  </section>
+  </div>
+
+  <footer>
+    <span>Updates live from your node, Solo45 and each miner. Changes made here only affect Solo45, never the miners' own settings.</span>
+    <span id="updated"></span>
+    <button id="shotBtn" type="button" title="Hides your payout address, IP addresses and alert topic, so screenshots are safe to share">Screenshot mode</button>
+    <button id="themeBtn" type="button">Theme</button>
+  </footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let state = null, lastTipHash = null, extraShown = "";
+const OWN = "__OWN_POOL__";  // this dashboard's own pool (the server fills in its name)
+
+// ---- tabs: Home, Details, Settings (the address keeps the tab, so a reload or a bookmark opens it)
+const TABS = ["home", "details", "settings"];
+function showTab(t, push) {
+  if (!TABS.includes(t)) t = "home";
+  document.querySelectorAll("[data-tab]").forEach(el => { el.hidden = el.dataset.tab !== t; });
+  document.querySelectorAll(".tabs a").forEach(a => a.dataset.link === t ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+  if (push && location.hash !== "#" + t) history.replaceState(null, "", location.pathname + location.search + "#" + t);
+  if (state) render(state);  // show the newest numbers on the tab just opened
+}
+document.querySelectorAll(".tabs a").forEach(a => a.addEventListener("click", e => { e.preventDefault(); showTab(a.dataset.link, true); scrollTo(0, 0); }));
+addEventListener("hashchange", () => { if (TABS.includes(location.hash.slice(1))) showTab(location.hash.slice(1)); });
+showTab(location.hash.slice(1));
+
+// ---- screenshot mode: hides the payout address, IP addresses and alert topic, so screenshots are safe to share
+let privacy = /[?&]screenshot/.test(location.search);
+try { privacy = privacy || localStorage.getItem("solo45-screenshot") === "1"; } catch (e) {}
+const IPV4 = /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g;
+const BTC_ADDR = /\b(?:bc1|tb1|bcrt1)[02-9ac-hj-np-z]{8,87}\b|\b[13][1-9A-HJ-NP-Za-km-z]{25,34}\b/g;
+function hide(v) {  // applied to everything that arrives from the server while screenshot mode is on
+  if (!privacy) return v;
+  if (typeof v === "string") return v.replace(BTC_ADDR, "bc1q…hidden").replace(IPV4, "192.168.x.x");
+  if (Array.isArray(v)) return v.map(hide);
+  if (v && typeof v === "object") { const o = {}; for (const k in v) o[k] = hide(v[k]); return o; }
+  return v;
+}
+document.body.classList.toggle("privacy", privacy);
+$("shotBtn").textContent = privacy ? "Screenshot mode: on" : "Screenshot mode";
+$("shotBtn").onclick = () => {
+  try { localStorage.setItem("solo45-screenshot", privacy ? "0" : "1"); } catch (e) {}
+  location.href = location.pathname + (privacy ? "" : "?screenshot");  // reload so everything already shown is redone
+};
+
+// ---- the owner's time zone: "Best share today" and this month's totals follow their clock
+let tzChecked = false;
+function syncTimezone(s) {
+  if (tzChecked || !s.totals) return;
+  tzChecked = true;
+  let tz = "";
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) {}
+  if (tz && s.totals.timezone !== tz)
+    fetch("api/dash/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({timezone: tz})}).catch(() => {});
+}
+
+// ---- theme toggle (remembered per browser)
+(function () {
+  let t = null;
+  try { t = localStorage.getItem("theme"); } catch (e) {}
+  if (t) document.documentElement.dataset.theme = t;
+  $("themeBtn").onclick = () => {
+    const dark = document.documentElement.dataset.theme
+      ? document.documentElement.dataset.theme === "dark"
+      : matchMedia("(prefers-color-scheme: dark)").matches;
+    const next = dark ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("theme", next); } catch (e) {}
+    if (state) render(state);
+  };
+})();
+
+// ---- formatting
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const cur = () => (state && state.totals && state.totals.currency) || "$";
+function fmtTH(ths) {
+  if (ths == null) return "—";
+  if (ths >= 1000) return (ths / 1000).toFixed(2) + " PH/s";
+  if (ths >= 100) return ths.toFixed(1) + " TH/s";
+  if (ths >= 10) return ths.toFixed(1) + " TH/s";
+  return ths.toFixed(2) + " TH/s";
+}
+function thParts(ths) {
+  if (ths == null) return ["—", ""];
+  if (ths >= 1000) return [(ths / 1000).toFixed(2), "PH/s"];
+  return [ths >= 100 ? ths.toFixed(1) : ths.toFixed(2), "TH/s"];
+}
+function fmtDiff(d) {
+  if (d == null) return "—";
+  const u = [["E",1e18],["P",1e15],["T",1e12],["G",1e9],["M",1e6],["k",1e3]];
+  for (const [s, v] of u) if (d >= v) return (d / v).toFixed(d / v >= 100 ? 0 : d / v >= 10 ? 1 : 2) + " " + s;
+  return Math.round(d).toString();
+}
+// The Stratum V2 card: port, key and pool URL, which miners use it, and the node's check of a block as they build it
+function renderSv2(so) {
+  const sv2 = so.sv2;
+  $("sv2Card").hidden = !(sv2 && (sv2.port || sv2.error));
+  if (!sv2) return;
+  $("sv2Err").style.display = sv2.error ? "" : "none";  // (.alert sets display, so hidden alone would not)
+  $("sv2Err").textContent = sv2.error ? `Stratum V2 is off: ${sv2.error}. Stratum V1 miners aren't affected.` : "";
+  const key = sv2.authority_pubkey || "";
+  $("sv2Port").textContent = sv2.port || "-";
+  $("sv2Key").textContent = key || "-";
+  const host = /^\d{1,3}(\.\d{1,3}){3}$/.test(location.hostname) && location.hostname !== "127.0.0.1" ? location.hostname : "<your Umbrel's IP>";
+  $("sv2Url").textContent = key ? `stratum2+tcp://${host}:${sv2.port}/${key}` : "-";
+  $("sv2V1").textContent = so.stratum_port || "-";
+  const ws = so.workers || [], on2 = ws.filter(w => /^SV2/.test(w.protocol || ""));
+  $("sv2Who").innerHTML = `<span>Miners on Stratum V2: <b class="num">${on2.length}</b> of ${ws.length}`
+    + (on2.length ? ` (${on2.map(w => `${esc(w.name)}, ${esc(w.protocol.slice(4))}`).join("; ")})` : "") + "</span>";
+  const c = so.sv2_proposal || {};
+  $("sv2Chk").innerHTML = c.ok == null ? "<span>Your node's check of a block as Stratum V2 miners build it: none yet (it runs once a miner connects)</span>"
+    : c.ok ? `<span>Your node's check of a block as Stratum V2 miners build it: <b style="color:var(--good)">OK</b> (${esc(c.channel || "")} channel${c.height ? ", block " + Number(c.height).toLocaleString() : ""})</span>`
+    : `<span style="color:var(--bad)">Your node rejected a block as Stratum V2 miners build it: ${esc(c.result)}</span>`;
+}
+// Where the pool's block templates come from: the node's IPC mining interface (a new block's full work in
+// milliseconds) or getblocktemplate; with pool 0.0.31+ also why it last used getblocktemplate and what it skipped.
+let ipcHtml = "";
+function ipcLine(ipc) {
+  const n = v => Number(v || 0).toLocaleString();
+  const ago = a => a == null ? "" : a < 1 ? "just now" : fmtDur(a) + " ago";
+  const parts = [];
+  if (ipc.up) {
+    parts.push(`Block templates: <span class="pill ok">IPC</span> over the node's IPC mining interface`
+      + (ipc.age_s != null ? `, newest ${ago(ipc.age_s)}` : ""));
+  } else if (/no IPC socket/.test(ipc.error || "")) {
+    parts.push(`Block templates: <span class="pill">RPC</span> from getblocktemplate. For faster ones, turn on `
+      + `<b>IPC Mining Interface</b> in the Bitcoin Node app's settings`);
+  } else {
+    parts.push(`Block templates: <span class="pill warn">IPC down</span> from getblocktemplate meanwhile`
+      + (ipc.error ? ` (${esc(ipc.error)})` : ""));
+  }
+  if (ipc.used != null) parts.push(`since the pool started: ${n(ipc.used)} from IPC, ${n(ipc.rpc_used)} from getblocktemplate`);
+  const fb = ipc.fallback;
+  if (ipc.up && fb && fb.age_s < 3600) parts.push(`last getblocktemplate ${ago(fb.age_s)}: ${esc(fb.reason)}`);
+  if (ipc.skipped) {
+    const ls = ipc.last_skip;
+    parts.push(`<span class="pill warn">${n(ipc.skipped)} skipped</span> template${ipc.skipped > 1 ? "s" : ""} from the node`
+      + (ls ? `, last ${ago(ls.age_s)}: ${esc(ls.reason)}` : ""));
+  }
+  if (ipc.reconnects) parts.push(`reconnected ${n(ipc.reconnects)} time${ipc.reconnects > 1 ? "s" : ""}`);
+  return parts.join(" · ");
+}
+
+function fmtDur(s) {
+  if (s == null || !isFinite(s)) return "—";
+  s = Math.max(0, s);
+  if (s < 60) return Math.floor(s) + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m " + String(Math.floor(s % 60)).padStart(2, "0") + "s";
+  if (s < 86400) return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m";
+  const d = s / 86400;
+  if (d < 365) return Math.floor(d) + "d " + Math.floor((s % 86400) / 3600) + "h";
+  const y = d / 365.25;
+  return (y >= 100 ? Math.round(y).toLocaleString() : y.toFixed(1)) + " years";
+}
+function fmtMs(ms) {
+  if (ms == null) return "—";
+  if (ms < 0) return "−" + Math.round(-ms) + " ms";  // before the dashboard read the node's log line
+  if (ms < 1000) return Math.round(ms) + " ms";
+  return (ms / 1000).toFixed(1) + " s";
+}
+function fmtPct(p) {
+  if (p == null) return "—";
+  const pct = p * 100;
+  if (pct >= 10) return pct.toFixed(1) + "%";
+  if (pct >= 0.1) return pct.toFixed(2) + "%";
+  if (pct >= 0.001) return pct.toFixed(3) + "%";
+  return "1 in " + Math.round(1 / p).toLocaleString();
+}
+const clock = ms => new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+function poolColor(name) {
+  const cs = getComputedStyle(document.documentElement);
+  if (/datum/i.test(name)) return cs.getPropertyValue("--datum").trim();
+  if (/brrr/i.test(name)) return cs.getPropertyValue("--gobrrr").trim();
+  if (name === OWN) return cs.getPropertyValue("--solo45").trim();
+  if (/solo45/i.test(name)) return /core/i.test(name) ? "#3aa6b9" : "#3fbf74";  // the other Solo45 apps
+  if (!poolColors.has(name)) poolColors.set(name, OTHER_COLORS[poolColors.size % OTHER_COLORS.length]);
+  return poolColors.get(name);
+}
+// other pools get the next free colour, in the order they're first drawn (no two share one until there are 10)
+const OTHER_COLORS = ["#a88bf0", "#e3c13a", "#f06a6a", "#f28ac0", "#7fb0ff", "#c9a27a", "#9be15d", "#ff9f5a", "#5fd4c4", "#d0d4da"];
+const poolColors = new Map();
+
+// ---- rendering
+function render(s) {
+  if (!s.history && state && state.history) s.history = state.history;  // chart data arrives every 30 s
+  if (!s.tuning && state && state.tuning) s.tuning = state.tuning;  // so does the tuning history
+  state = s;
+  syncTimezone(s);
+  const T = s.totals, tip = s.tip;
+
+
+  // KPIs
+  const [v, u] = thParts(T.ths);
+  $("kTotal").innerHTML = v + "<small>" + u + "</small>";
+  const pools = Object.entries(T.by_pool).sort((a, b) => b[1] - a[1]);
+  // the fleet tile: the total, then each pool's part only when miners are split over several pools
+  $("kPools").innerHTML = (T.j_per_th ? `<span>${T.j_per_th.toFixed(1)} J/TH</span>` : "")
+    + (pools.length > 1 ? pools.map(([p, t]) => `<span>${esc(p)} ${fmtTH(t)}</span>`).join("") : "");
+  $("kBlock").textContent = tip ? (tip.height + 1).toLocaleString() : "—";
+  // the difficulty and reward lived in a header line that repeated this tile; they're part of it now
+  $("kBlockSub").innerHTML = (tip ? `<span>last block <span id="kBlockAgo">${fmtDur((Date.now() - tip.seen_ms) / 1000)}</span> ago</span>` : "")
+    + (T.reward_sats ? `<span>reward ${(T.reward_sats / 1e8).toFixed(4)} BTC</span>` : "")
+    + (T.netdiff ? `<span>difficulty ${fmtDiff(T.netdiff)}</span>` : "");
+  $("kPower").innerHTML = T.power ? (T.power >= 1000 ? (T.power / 1000).toFixed(2) + "<small>kW</small>" : Math.round(T.power) + "<small>W</small>") : "—";
+  $("kEff").innerHTML = (T.cost_day ? `<span>${esc(cur())}${T.cost_day.toFixed(2)} a day · ${esc(cur())}${(T.cost_day * 30.4).toFixed(0)} a month</span>` : "")
+    + `<span><a href="#kwhPrice" class="kwh-link" title="Change your electricity price">${T.kwh_price ? "at " + esc(cur()) + T.kwh_price + "/kWh" : "set your electricity price"}</a></span>`;
+  if (document.activeElement !== $("kwhPrice") && document.activeElement !== $("kwhCur")) {
+    $("kwhPrice").value = T.kwh_price ?? "";
+    $("kwhCur").value = cur();
+  }
+  renderExtraMiners();
+  renderSv2(s.solo45 || {});
+  const ipc = (s.solo45 || {}).ipc;  // the pool's block templates: the node's IPC mining interface or getblocktemplate
+  $("tplCard").hidden = !ipc;
+  if (ipc) {
+    const h = ipcLine(ipc);
+    if (h !== ipcHtml) { ipcHtml = h; $("tplIpc").innerHTML = `<span>${h}</span>`; }  // one flex item: wraps as text
+  }
+  // the odds of a block for Solo45: only its own miners count (miners on other pools win for those pools)
+  const multi = pools.length > 1 && T.by_pool[OWN] != null;
+  const od = multi ? (T.odds_by_pool || {})[OWN] : T.odds;
+  $("kOddsLabel").textContent = multi ? "Chance today on Solo45" : "Chance today";
+  $("kOdds").textContent = od ? fmtPct(od.p_day) : "—";
+  $("kOddsYear").innerHTML = od ? `<span>expected time ${fmtDur(od.expected_s)}</span><span>${fmtPct(od.p_year)} over a year</span>` : "";
+  const bf = s.best_today && s.best_today.fleet;
+  if (bf && bf.best) {
+    $("kBest").textContent = fmtDiff(bf.best);
+    $("kBestSub").innerHTML = `<span>${esc(bf.name || "")}${bf.at ? " at " + new Date(bf.at * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : ""}</span>`
+      + (T.best ? `<span>all-time ${fmtDiff(T.best.diff)}</span>` : "");
+  } else {
+    $("kBest").textContent = "—";
+    $("kBestSub").innerHTML = T.best ? `<span>all-time ${fmtDiff(T.best.diff)} (${esc(T.best.name)})</span>` : "";
+  }
+  $("kOnline").innerHTML = `${T.online}<small>/ ${T.count}</small>`;
+  const offline = s.miners.filter(m => m.status === "offline" && !m.resting).map(m => m.name);
+  const resting = s.miners.filter(m => m.resting).map(m => m.name);
+  const elsewhere = s.miners.filter(m => m.status !== "offline" && m.pool !== OWN).map(m => m.name);
+  $("kOnlineSub").innerHTML = (offline.length ? `<span>offline: ${esc(offline.join(", "))}</span>` : "")
+    + (elsewhere.length ? `<span>on other pools: ${esc(elsewhere.join(", "))}</span>` : "")
+    + (resting.length ? `<span>resting: ${esc(resting.join(", "))}</span>` : "")
+    || `<span>all hashing on Solo45</span>`;
+  // the pool keeps every block it found (and what the node said) across restarts
+  const fb = ((s.solo45 || {}).blocks || []).slice().reverse();
+  $("foundCount").textContent = fb.length;
+  $("foundNote").innerHTML = fb.length
+    ? fb.slice(0, 5).map(b => `Block <b class="num">${b.height.toLocaleString()}</b> by ${esc(b.worker)}, ${new Date(b.at * 1000).toLocaleDateString([], {year: "numeric", month: "short", day: "numeric"})}${b.result ? ` <span class="hot">(node said ${esc(b.result)})</span>` : ""}`).join("<br>")
+    : "When one of your miners finds a block, it shows here. Keep hashing.";
+
+  renderAlerts(s);
+  renderBlock(s);
+  renderMiners(s);
+  renderTuning(s);
+  renderAvalon(s);
+  renderPayouts(s);
+  fillPayWatch(s);
+  renderTuneHistory(s);
+  renderBlocks(s);
+  renderSolo(s);
+  renderPolicy(s);
+  renderBestToday(s);
+  renderRound(s);
+  renderWork(s);
+  renderNode(s);
+  renderChart(s);
+  $("updated").textContent = "Updated " + clock(s.now_ms);
+}
+
+// ---- block celebration: confetti + card + fanfare, once per block (remembered in this browser)
+let celebrated = new Set();
+try { celebrated = new Set(JSON.parse(localStorage.getItem("celebrated") || "[]")); } catch (e) {}
+function remember(key) {
+  celebrated.add(key);
+  try { localStorage.setItem("celebrated", JSON.stringify([...celebrated].slice(-50))); } catch (e) {}
+}
+function confetti(seconds = 8) {
+  const c = $("confetti"), ctx = c.getContext("2d");
+  const W = c.width = innerWidth * devicePixelRatio, H = c.height = innerHeight * devicePixelRatio;
+  const colors = ["#f7931a", "#3cc3dc", "#3fbf74", "#5b9bff", "#f06a6a", "#e3a33a", "#ffffff"];
+  const bits = Array.from({length: 320}, () => ({  // start spread over the top half so the burst is visible at once
+    x: Math.random() * W, y: (Math.random() * 0.6 - 0.15) * H, w: 7 + Math.random() * 9, h: 9 + Math.random() * 12,
+    vx: (Math.random() - .5) * 3, vy: 1.5 + Math.random() * 3.5, r: Math.random() * 6, vr: (Math.random() - .5) * .3,
+    c: colors[Math.floor(Math.random() * colors.length)]}));
+  const end = performance.now() + seconds * 1000;
+  (function frame(now) {
+    ctx.clearRect(0, 0, W, H);
+    for (const b of bits) {
+      b.x += b.vx * devicePixelRatio; b.y += b.vy * devicePixelRatio; b.vy += 0.03; b.r += b.vr;
+      if (b.y > H && now < end - 1500) { b.y = -20; b.x = Math.random() * W; b.vy = 2 + Math.random() * 3; }
+      ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.r); ctx.fillStyle = b.c;
+      ctx.fillRect(-b.w / 2, -b.h / 2, b.w, b.h); ctx.restore();
+    }
+    if (now < end) requestAnimationFrame(frame); else ctx.clearRect(0, 0, W, H);
+  })(performance.now());
+}
+function fanfare() {
+  try {  // browsers only allow sound after you've clicked on the page once
+    const a = new (window.AudioContext || window.webkitAudioContext)();
+    [523, 659, 784, 1047, 784, 1047].forEach((f, i) => {
+      const o = a.createOscillator(), g = a.createGain(), t = a.currentTime + i * 0.16;
+      o.type = "triangle"; o.frequency.value = f; o.connect(g); g.connect(a.destination);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.25, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + (i === 5 ? 0.9 : 0.15));
+      o.start(t); o.stop(t + 1);
+    });
+  } catch (e) {}
+}
+function celebrate(what, detail, note) {
+  $("celWhat").textContent = what; $("celDetail").textContent = detail || ""; $("celNote").textContent = note || "";
+  $("celebrate").classList.add("on"); confetti(); fanfare();
+}
+$("celClose").onclick = () => $("celebrate").classList.remove("on");
+function checkCelebrations(s) {
+  const reward = s.totals.reward_sats ? (s.totals.reward_sats / 1e8).toFixed(4) + " BTC" : "";
+  for (const f of s.found || []) {
+    const key = "found:" + f.t + ":" + f.msg;
+    if (celebrated.has(key)) continue;
+    remember(key);
+    if (Date.now() - f.t > 24 * 3600 * 1000) continue;  // too old to celebrate now
+    celebrate(f.msg.replace(OWN + ": ", ""), reward ? "Reward about " + reward : "", "Found " + new Date(f.t).toLocaleString());
+  }
+  for (const m of s.miners) {
+    if (!m.block_found) continue;
+    const key = "miner:" + m.ip;
+    if (celebrated.has(key)) continue;
+    remember(key);
+    celebrate(m.name + " found a block!", reward ? "Reward about " + reward : "", "Reported by the miner itself");
+  }
+}
+if (location.search.includes("celebrate")) setTimeout(() => celebrate("Block 968,600 by Bitaxe9 (TEST)", "Reward about 3.1300 BTC", "This is a test: remove ?celebrate from the address to go back"), 800);
+
+function renderAlerts(s) {
+  checkCelebrations(s);
+  const out = [];
+  for (const f of s.found || []) out.push(`<div class="alert found">🎉 Block found! <span class="num">${esc(f.msg)}</span></div>`);
+  const so = s.solo45 || {};
+  const onSolo = s.miners.some(m => m.pool === OWN);
+  if (!so.up && (onSolo || so.checked)) out.push(`<div class="alert bad"><span><b>Solo45 pool</b> is not responding <span class="muted">(${esc(so.error || "no reply")})</span></span></div>`);
+  else if (so.up && so.proposal && so.proposal.ok === false) out.push(`<div class="alert bad"><span><b>Solo45:</b> your node rejected the pool's test block (${esc(so.proposal.result)}). Found blocks might be invalid, so point your miners at their backup pool until this is fixed.</span></div>`);
+  if (so.up && so.sv2_proposal && so.sv2_proposal.ok === false) out.push(`<div class="alert bad"><span><b>Stratum V2:</b> your node rejected a block as Stratum V2 miners build it (${esc(so.sv2_proposal.result)}). Point the Stratum V2 miners at their backup pool, or at the Stratum V1 port, until this is fixed.</span></div>`);
+  for (const m of s.miners) {
+    if (m.block_found) out.push(`<div class="alert found">🎉 ${esc(m.name)} reports a found block!</div>`);
+    if (m.status === "offline" && !m.resting) out.push(`<div class="alert bad"><span><b>${esc(m.name)}</b> is not responding <span class="muted">(${esc(m.ip)})</span></span></div>`);
+    else if (m.status === "warn") out.push(`<div class="alert"><span><b>${esc(m.name)}</b> ${esc(m.status_text)}</span></div>`);
+  }
+  $("alerts").innerHTML = out.join("");
+}
+
+function renderBlock(s) {
+  const tip = s.tip;
+  if (!tip) return;
+  $("bH").textContent = tip.height.toLocaleString();
+  $("bWhen").textContent = "accepted by your node at " + clock(tip.seen_ms);
+  const rows = [];
+  const bitaxes = s.miners.filter(m => m.status !== "offline");
+  const times = [];
+  if (tip.gobrrr_ms != null) times.push(tip.gobrrr_ms);
+  if (tip.solo45_ms != null) times.push(tip.solo45_ms);
+  if (tip.datum_ms != null) times.push(tip.datum_ms);
+  for (const m of bitaxes) if (tip.miners[m.name] != null) times.push(tip.miners[m.name]);
+  const max = Math.max(1000, ...times);
+  const bar = (ms, color) => `<div class="tl-bar">${ms == null ? "" : `<span style="width:${Math.max(0.6, Math.max(ms, 0) / max * 100)}%;background:${color}"></span>`}</div>`;
+  const ck = poolColor("Go Brrr");
+  // other pools on this Umbrel only get a row while they're in use
+  const hasDatum = tip.datum_ms != null || s.miners.some(m => m.pool === "Datum");
+  const hasGobrrr = tip.gobrrr_ms != null || (s.gobrrr && s.gobrrr.updated_ms && s.now_ms - s.gobrrr.updated_ms < 600000);
+  rows.push(`<div class="tl-row"><span class="name">Your node</span>${bar(0, "var(--text)")}<span class="t num">0 ms</span></div>`);
+  if ((s.solo45 || {}).up || tip.solo45_ms != null)
+    rows.push(`<div class="tl-row" title="${tip.solo45_ms < 0 ? "Sent before the dashboard read the node's log line. " : ""}${tip.solo45_build_ms != null ? `Solo45 built and sent the new work ${tip.solo45_build_ms} ms after it spotted the block.` : ""}"><span class="name">Solo45 new work</span>${bar(tip.solo45_ms, poolColor("Solo45"))}<span class="t num">${fmtMs(tip.solo45_ms)}${tip.solo45_build_ms != null ? `<span class="faint hide-sm"> · built ${tip.solo45_build_ms} ms</span>` : ""}</span></div>`);
+  if (tip.live && hasDatum) {
+    const waitingD = tip.datum_ms == null && (s.now_ms - tip.seen_ms) < 20000;
+    rows.push(`<div class="tl-row" title="When the first miner on Datum received the new block's work"><span class="name">Datum Gateway</span>${bar(tip.datum_ms, poolColor("Datum"))}<span class="t num ${tip.datum_ms == null ? "faint" : ""}">${tip.datum_ms != null ? fmtMs(tip.datum_ms) : waitingD ? "…" : "—"}</span></div>`);
+  }
+  if (hasGobrrr)
+    rows.push(`<div class="tl-row"><span class="name">Go Brrr new work</span>${bar(tip.gobrrr_ms, ck)}<span class="t num">${tip.live ? fmtMs(tip.gobrrr_ms) : (tip.gobrrr_ms != null && tip.gobrrr_ms < 1000 ? "&lt;1 s" : fmtMs(tip.gobrrr_ms))}</span></div>`);
+  const sorted = bitaxes.slice().sort((a, b) => (tip.miners[a.name] ?? 1e12) - (tip.miners[b.name] ?? 1e12));
+  for (const m of sorted) {
+    const ms = tip.miners[m.name];
+    const waiting = ms == null && tip.live && (s.now_ms - tip.seen_ms) < 8000;
+    rows.push(`<div class="tl-row"><span class="name">${esc(m.name)}</span>${bar(ms, poolColor(m.pool))}<span class="t num ${ms == null ? "faint" : ""}">${ms != null ? fmtMs(ms) : waiting ? "…" : "—"}</span></div>`);
+  }
+  $("timeline").innerHTML = rows.join("");
+  const tm = (s.solo45 || {}).timing || {};
+  $("tlNote").textContent = (tip.live
+    ? "Bitaxe times include up to ~0.2 s of polling delay; Braiins OS miners up to ~0.2 s (taken from when their pool sends them a new job)."
+      + (hasDatum ? " Datum Gateway = the first miner on Datum to get the new block's work." : "")
+      + " Times count from when your node announced the block; a negative time means the pool was even quicker."
+    : "This block arrived before the dashboard started, so it wasn't timed. The next block will be timed live.")
+    + (tm.build_ms != null ? ` Typically Solo45 builds and sends new work ${tm.build_ms} ms after it spots a block (last ${tm.blocks} blocks)` : "")
+    + (tm.check_ms != null ? `${tm.build_ms != null ? ", and" : " Typically"} your node checks a job in ${tm.check_ms} ms.` : tm.build_ms != null ? "." : "");
+  if (tip.hash !== lastTipHash) {
+    if (lastTipHash) { const c = $("blockCard"); c.classList.remove("flash"); void c.offsetWidth; c.classList.add("flash"); }
+    lastTipHash = tip.hash;
+  }
+}
+
+function sparkline(trend) {
+  // tiny 24 h chart: chip temperature (solid) and VR temperature (faint)
+  if (!trend || trend.length < 3) return "";
+  const vals = trend.flat().filter(v => v != null && v > 0);
+  if (!vals.length) return "";
+  const lo = Math.min(...vals) - 2, hi = Math.max(...vals) + 2, W = 72, H = 18;
+  const line = i => trend.map((p, x) => p[i] > 0 ? `${(x / (trend.length - 1) * W).toFixed(1)},${(H - (p[i] - lo) / (hi - lo) * H).toFixed(1)}` : null).filter(Boolean).join(" ");
+  return `<svg class="spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline points="${line(1)}" fill="none" stroke="var(--faint)" stroke-width="1"/><polyline points="${line(0)}" fill="none" stroke="var(--accent)" stroke-width="1.5"/></svg>`;
+}
+
+// click a miner to open its details; which ones are open is kept while the table refreshes
+const openMiners = new Set();
+function toggleMiner(row) {
+  const name = row.dataset.miner, det = row.nextElementSibling, open = !openMiners.has(name);
+  open ? openMiners.add(name) : openMiners.delete(name);
+  row.classList.toggle("open", open);
+  row.setAttribute("aria-expanded", String(open));
+  if (det && det.classList.contains("mdetail")) det.hidden = !open;
+}
+$("miners").addEventListener("click", e => {
+  const row = e.target.closest("tr.mrow");
+  if (row && !e.target.closest("a")) toggleMiner(row);
+});
+$("miners").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-forget]");
+  if (!b) return;
+  if (b.dataset.armed !== "1") {  // a second click confirms
+    b.dataset.armed = "1"; b.textContent = "Sure? Click again";
+    setTimeout(() => { if (b.isConnected && !b.disabled) { b.dataset.armed = ""; b.textContent = "Forget tuning history"; } }, 4000);
+    return;
+  }
+  b.disabled = true;
+  try {
+    const [r, j] = await minerPost({action: "forget", ip: b.dataset.forget});
+    b.textContent = r.ok ? `Forgotten (${j.changes} changes, ${j.floors} floors)` : "Not done: " + (j.error || r.status);
+  } catch (err) { b.textContent = "Not done: " + err.message; }
+});
+$("miners").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-rest]");
+  if (!b) return;
+  b.disabled = true;
+  try {
+    const [r, j] = await minerPost({action: b.dataset.act, ip: b.dataset.rest});
+    b.textContent = r.ok ? "Saved" : "Not saved: " + (j.error || r.status);
+  } catch (err) {
+    b.textContent = "Not saved: " + err.message;
+  }
+});
+$("miners").addEventListener("keydown", e => {
+  const row = e.target.closest("tr.mrow");
+  if (row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleMiner(row); }
+});
+
+let minersHtml = "";
+function renderMiners(s) {
+  const tip = s.tip;
+  const groups = {};
+  for (const m of s.miners) (groups[m.resting ? "Resting" : m.status === "offline" ? "Offline" : m.pool] ||= []).push(m);
+  const last = g => g === "Resting" ? 2 : g === "Offline" ? 1 : 0;
+  const order = Object.keys(groups).sort((a, b) => last(a) - last(b) ||
+    groups[b].reduce((x, m) => x + (m.ths || 0), 0) - groups[a].reduce((x, m) => x + (m.ths || 0), 0));
+  const rows = [];
+  for (const g of order) {
+    const list = groups[g].sort((a, b) => (b.ths || 0) - (a.ths || 0) || a.name.localeCompare(b.name, undefined, {numeric: true}));
+    const sum = list.reduce((x, m) => x + (m.status !== "offline" ? (m.ths || 0) : 0), 0);
+    rows.push(`<tr class="group-row"><td class="first" colspan="6"><i class="dot" style="background:${g === "Offline" ? "var(--bad)" : g === "Resting" ? "var(--muted, #8b8f98)" : poolColor(g)}"></i>${esc(g)} <span class="muted">· ${list.length} miner${list.length > 1 ? "s" : ""}${g === "Resting" ? " · switched off on purpose, no alerts" : g !== "Offline" ? " · " + fmtTH(sum) : ""}</span></td></tr>`);
+    for (const m of list) {
+      const off = m.status === "offline";
+      const pct = m.expected_ths ? Math.min(100, (m.ths / m.expected_ths) * 100) : null;
+      const jth = m.power && m.ths ? (m.power / m.ths).toFixed(1) : "—";
+      const hot = ((m.kind === "bitaxe" || m.kind === "thor") && m.temp >= 65) || ((m.kind === "braiins" || m.kind === "mara" || m.kind === "bitmain") && m.temp >= 80) || (m.kind === "avalon" && m.temp >= (m.temp_target || 90) + 3);
+      const temp = m.temp != null ? `<span class="${hot ? "hot" : ""}">${Math.round(m.temp)}°</span>` + (m.temp2 ? `<span class="faint"> / ${Math.round(m.temp2)}°</span>` : "") : "—";
+      const best = m.best_session != null
+        ? `${fmtDiff(m.best_session)} <span class="faint">/ ${fmtDiff(m.best)}</span>`
+        : fmtDiff(m.best);
+      const blk0 = m.height ? (tip && m.height > tip.height ? `<span style="color:var(--ok)">✓</span> <span class="num">${m.height}</span>` : `<span class="hot num">${m.height}</span>`) : `<span class="faint">—</span>`;
+      const blk = m.height_src === "pool" ? `<span title="The block of its latest share, as Solo45 saw it (this miner doesn't report the block it's on)">${blk0}</span>` : blk0;
+      const rej = (m.rejected ? `<span class="faint"> / ${m.rejected}</span>` : "")
+        + (m.rej_rate != null ? `<div class="msub${m.rej_rate > 0.02 ? " hot" : ""}">${(m.rej_rate * 100).toFixed(m.rej_rate < 0.01 ? 2 : 1)}% rejected, last ${Math.round((m.rej_window_s || 3600) / 60)} min</div>` : "");
+      const ref = m.ths_long || m.ths;  // the Hexes' older firmware has no 10-minute average
+      const seen = m.pool_ths != null && ref ? m.pool_ths / ref : null;
+      const open = openMiners.has(m.name);
+      const powerTitle = m.power_source === "psu" ? `Measured by the power supply${m.power_estimate ? ` (Braiins estimates ${Math.round(m.power_estimate)} W)` : ""}${m.psu_v ? `, ${m.psu_v.toFixed(2)} V` : ""}`
+        : m.power_source === "estimate" ? "Braiins OS estimate (this power supply doesn't report its watts)" : "";
+      rows.push(`<tr class="mrow${open ? " open" : ""}" data-miner="${esc(m.name)}" tabindex="0" aria-expanded="${open}" style="${off ? "opacity:.55" : ""}">
+        <td class="first"><div class="mname"><span class="caret">▶</span> ${esc(m.name)}</div><div class="msub">${esc(m.model)}${m.on_fallback ? ' · <span class="hot">on its backup pool</span>' : ""}${m.other_coin ? ` · <span class="muted" title="Its shares there aren't Bitcoin shares, so they don't count toward best shares here">mining ${esc(m.other_coin)}</span>` : ""}</div></td>
+        <td><span class="pill ${m.resting ? "resting" : m.status}">${esc(m.status_text)}</span></td>
+        <td class="r num">${off ? "—" : fmtTH(m.ths)}${pct != null && !off ? `<div class="hbar" title="${pct.toFixed(0)}% of expected"><span style="width:${pct}%;background:${pct < 80 ? "var(--warn)" : "var(--ok)"}"></span></div>` : ""}</td>
+        <td class="r num">${off ? "—" : temp}${sparkline(m.temp_trend)}</td>
+        <td class="r num hide-sm"${powerTitle ? ` title="${esc(powerTitle)}"` : ""}>${m.power ? Math.round(m.power) + " W" : "—"}</td>
+        <td class="r num hide-sm" title="${m.best_session != null ? "since restart / all-time" : "since restart"}">${best}</td>
+      </tr>`);
+      const d = (k, v) => `<div><span class="k">${k}</span><span class="v">${v}</span></div>`;
+      rows.push(`<tr class="mdetail" data-for="${esc(m.name)}"${open ? "" : " hidden"}><td colspan="6"><div class="dgrid">
+        ${d("Pool", esc(m.pool) + (m.on_fallback ? ' <span class="hot">(backup)</span>' : ""))}
+        ${d("Efficiency", off ? "—" : jth + " J/TH")}
+        ${d("Cost a day", m.cost_day ? esc(cur()) + m.cost_day.toFixed(2) : "—")}
+        ${d("Fan", m.fan != null ? Math.round(m.fan) + "%" : "—")}
+        ${d("Chip / VR", m.temp != null ? Math.round(m.temp) + "°" + (m.temp2 ? " / " + Math.round(m.temp2) + "°" : "") : "—")}
+        ${m.frequency != null ? d("MHz / mV", m.frequency + (m.core_mv != null ? " / " + m.core_mv : "")) : ""}
+        ${d("Best share", best)}
+        ${d("Shares", (m.accepted != null ? Number(m.accepted).toLocaleString() : "—") + rej)}
+        ${d("Mining block", blk)}
+        ${d("Uptime", m.uptime != null ? fmtDur(m.uptime) : "—")}
+        ${m.uptime_24h != null ? d("Online, 24 h", (m.uptime_24h * 100).toFixed(m.uptime_24h >= 0.999 ? 0 : 1) + "%") : ""}
+        ${seen != null && !off ? d("Pool sees", Math.round(seen * 100) + "% of its work") : ""}
+        ${d("Address", `<a href="http://${esc(m.ip)}" target="_blank" rel="noopener" style="color:var(--solo45)" class="sensitive">${esc(m.ip)}</a>`)}
+        ${(m.kind === "bitaxe" || m.kind === "thor") && !off ? d("Replaced unit?", `<button class="btn small" data-forget="${esc(m.ip)}" title="Forget this miner's tuning history and voltage floors, e.g. after the unit or its chip was replaced">Forget tuning history</button>`) : ""}
+        ${off ? d("Switched off?", m.resting
+          ? `<button class="btn small" data-rest="${esc(m.ip)}" data-act="unrest">Not resting</button>`
+          : `<button class="btn small" data-rest="${esc(m.ip)}" data-act="rest" title="Off on purpose: no red banner and no phone alerts. Ends by itself when it answers again.">Mark as resting</button>`) : ""}
+      </div></td></tr>`);
+    }
+  }
+  const html = rows.join("");
+  if (html !== minersHtml) {  // only rebuild when something changed, so keyboard focus isn't lost every update
+    const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.miner;
+    minersHtml = html;
+    $("miners").innerHTML = html;
+    if (focused) { const r = $("miners").querySelector(`tr.mrow[data-miner="${CSS.escape(focused)}"]`); if (r) r.focus({preventScroll: true}); }
+  }
+  $("minerCount").textContent = `${s.totals.online} of ${s.totals.count} online`;
+}
+
+// ---- Solo45 share difficulty (the table is rebuilt only when miners or settings change,
+// so the inputs aren't wiped while you type; the numbers update in place)
+let soloSig = "", soloNames = [];  // soloNames: the miners on Solo45, for "Apply to all"
+let payForceBusy = false;
+let emptyFirstBusy = false;  // while the payout switch saves, live updates don't flip it back
+const settingText = o => o && o.diff ? `Fixed difficulty ${fmtDiff(o.diff)}` : o && o.share_seconds ? `Aim for 1 share / ${o.share_seconds} s` : `Automatic (1 share / ${(state && state.solo45 && state.solo45.share_seconds) || 5} s)`;
+// ---- tuning report: read-only suggestions from what each Bitaxe already reports (no extra requests)
+const TUNE_LIMITS = {BM1368: {vr: 90, chip: 67}};  // the Hex's power stages run hotter by design
+const tuneLimits = m => TUNE_LIMITS[m.asic] || {vr: 80, chip: 67};
+// a saved floor counts at its own frequency and above (a faster chip needs at least that much voltage)
+const floorFor = m => { const f = m.volt_floor; return f && m.frequency != null && m.frequency >= f.freq ? f : null; };
+function tuneAdvice(m, seen) {
+  const L = tuneLimits(m), vr = m.temp2, chip = m.temp, err = m.errors_per_min, out = [], fl = floorFor(m);
+  if (m.dead_domains && m.domains) out.push(["warn", `${m.dead_domains} of ${m.domains.length} chip domains have stopped hashing (about ${Math.round(m.dead_domains / m.domains.length * 100)}% of its hashrate): restart the miner; if it happens again, lower the frequency 25 MHz`]);
+  if (fl && m.core_mv != null && m.core_mv < fl.mv) out.push(["warn", `Below its voltage floor: raise it to ${fl.mv} mV (${fl.why === "auto" ? `errors jumped at ${fl.tried_mv || "a lower"} mV` : "marked as its floor"} at ${fl.freq} MHz)`]);
+  if (vr != null && vr >= L.vr - 3) out.push(["warn", `Power stage ${Math.round(vr)}°C, near its ${L.vr}°C limit: lower the frequency 25 MHz, or raise the minimum fan speed`]);
+  if (chip != null && chip >= L.chip - 2 && (m.fan || 0) >= 95) out.push(["warn", "Chip near its limit with the fan maxed: lower the frequency 25 MHz"]);
+  else if ((m.fan || 0) >= 95 && m.asic === "BM1370") out.push(["warn", `Fan at ${Math.round(m.fan)}% to hold this speed: no cooling headroom for warmer days. Consider −25 MHz`]);
+  if (err != null && err >= 30) out.push(["warn", `${err} chip errors a minute: try +25 mV, or −25 MHz`]);
+  if (seen != null && seen < 0.85 && (m.uptime || 0) > 7200) out.push(["warn", "The pool counts under 85% of the expected work for the last hour: try +25 mV, or −25 MHz"]);
+  if (!out.length && err != null && err < 5 && vr != null && vr < L.vr - 15 && m.asic === "BM1370" && m.core_mv >= 1200 && m.frequency <= 575)
+    out.push(fl && m.core_mv - 25 < fl.mv ? ["ok", `Looks well tuned: ${fl.mv} mV is its voltage floor at this speed, so nothing lower`]
+      : ["ok", "Cool and clean at this speed: you could try −25 mV to save power (then watch errors and pool %)"]);
+  return out.length ? out : [["ok", "Looks well tuned"]];
+}
+let tuneHtml = "";
+function renderTuning(s) {
+  const bx = (s.miners || []).filter(m => m.kind === "bitaxe" && m.status !== "offline")
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
+  $("tuneCard").style.display = bx.length ? "" : "none";
+  const html = bx.map(m => {
+    const ref = m.ths_long || m.ths, seen = m.pool_ths != null && ref ? m.pool_ths / ref : null;
+    const L = tuneLimits(m), hot = (v, lim) => v != null && v >= lim - 3 ? "hot" : "";
+    const vf = m.volt_floor;
+    const floorBtn = vf ? `<button class="btn small" type="button" data-floor="${esc(m.name)}" data-act="clear" data-freq="${vf.freq}" title="Saved at ${vf.freq} MHz ${vf.why === "auto" ? "after its errors jumped" : "by you"}; floors saved at other frequencies stay">Forget the ${vf.mv} mV floor</button>`
+      : m.core_mv != null ? `<button class="btn small" type="button" data-floor="${esc(m.name)}" data-act="mark" title="Save ${m.core_mv} mV as this miner's floor: the report won't suggest a lower voltage at this frequency or above">Set as floor</button>` : "";
+    const advice = tuneAdvice(m, seen).map(([lvl, t]) => `<div class="${lvl === "warn" ? "hot" : "muted"}">${esc(t)}</div>`).join("")
+      + (floorBtn ? `<div style="margin-top:4px">${floorBtn}</div>` : "");
+    return `<tr><td class="first"><div class="mname">${esc(m.name)}</div><div class="msub">${esc(m.asic || "")}</div></td>
+      <td class="r num">${m.frequency != null ? `${m.frequency} MHz` : "—"}<div class="msub">${m.core_mv != null ? m.core_mv + " mV" : ""}${vf ? ` · floor ${vf.mv}` : ""}</div></td>
+      <td class="r num hide-sm">${m.power && m.ths ? (m.power / m.ths).toFixed(1) : "—"}</td>
+      <td class="r num"><span class="${hot(m.temp, L.chip)}">${m.temp != null ? Math.round(m.temp) + "°" : "—"}</span> / <span class="${hot(m.temp2, L.vr)}">${m.temp2 != null ? Math.round(m.temp2) + "°" : "—"}</span></td>
+      <td class="r num">${m.errors_per_min != null ? m.errors_per_min + "/min" : '<span class="faint" title="Needs a few minutes of readings; errors in the first 5 minutes after a start are left out, since the chips often throw a burst of errors while they ramp up (or this firmware has no error counter)">—</span>'}</td>
+      <td class="r num">${seen != null ? Math.round(seen * 100) + "%" : "—"}</td>
+      <td style="white-space:normal;min-width:220px">${advice}</td></tr>`;
+  }).join("");
+  if (html !== tuneHtml) { tuneHtml = html; $("tuneRows").innerHTML = html; }  // only touch the page when something changed
+}
+$("tuneRows").addEventListener("click", e => {
+  const b = e.target.closest("button[data-floor]");
+  if (!b) return;
+  b.disabled = true;
+  fetch("api/dash/voltfloor", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(Object.assign({name: b.dataset.floor, action: b.dataset.act}, b.dataset.freq ? {freq: +b.dataset.freq} : {}))})
+    .then(r => r.json()).then(r => { if (r.error) { alert(r.error); b.disabled = false; } })
+    .catch(() => { b.disabled = false; });
+});
+
+// ---- Avalon controls: rows are rebuilt only when the miners or their saved settings change, so a choice
+// being made isn't wiped by the 5-second updates; the live numbers are filled in place
+const AV_FANS = [["auto", "Miner auto (~90 °C)"], ...[65, 70, 72, 75, 80].map(c => ["t" + c, `Hold ${c} °C`]),
+  ...[20, 25, 30, 35, 40, 50, 60, 70, 80, 100].map(p => [String(p), `Fixed ${p}%`])];
+let avalonSig = "", avalonMsgs = {};  // ip -> the last message under its buttons
+const AV_CHIP_WARM = 78, AV_CHIP_HOT = 85;   // chip colours; 85 °C is also where a held fan goes to 100%
+const avId = ip => "av-" + ip.replace(/\./g, "-");
+const avFanNow = m => m.fan_target ? "t" + m.fan_target : m.fan_setting ? String(m.fan_setting) : "auto";
+let payoutSig = "";
+function renderPayouts(s) {
+  const p = s.payouts || {}, coins = ["bch", "btc"].filter(c => p[c] && p[c].addr);
+  $("payoutCard").style.display = coins.length ? "" : "none";
+  if (!coins.length) return;
+  const sig = JSON.stringify(coins.map(c => [c, p[c].checked, p[c].error, p[c].rx.length]));
+  if (sig === payoutSig) return;
+  payoutSig = sig;
+  const now = Date.now() / 1000, amt = v => (v / 1e8).toFixed(8).replace(/0{1,4}$/, "");
+  $("payoutBox").innerHTML = coins.map(c => {
+    const q = p[c], unit = c.toUpperCase();
+    const sum = days => q.rx.filter(r => now - r[0] < days * 86400).reduce((x, r) => x + r[1], 0);
+    const total = q.rx.reduce((x, r) => x + r[1], 0);
+    const link = txid => c === "bch" ? `https://blockchair.com/bitcoin-cash/transaction/${txid}` : `https://mempool.space/tx/${txid}`;
+    const rows = q.rx.slice(0, 10).map(r => `<tr><td class="first">${esc(new Date(r[0] * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}))}</td>
+      <td class="r num">${amt(r[1])} ${unit}</td><td>${r[2] ? "block reward" : "received"}</td>
+      <td class="hide-sm"><a href="${link(esc(r[3]))}" target="_blank" rel="noopener" style="color:var(--solo45)">${esc(r[3].slice(0, 10))}…</a></td></tr>`).join("");
+    return `<div class="feed-head" style="margin-bottom:6px"><b>${unit}</b>&nbsp; <span class="sensitive">${esc(q.addr.replace("bitcoincash:", "").slice(0, 10))}…</span>
+      &nbsp;· last 24 h <b class="num">${amt(sum(1))}</b> · 7 days <b class="num">${amt(sum(7))}</b> · 30 days <b class="num">${amt(sum(30))}</b>
+      · all <b class="num">${amt(total)}</b> <span class="muted">(${q.rx.length} payment${q.rx.length === 1 ? "" : "s"}${q.checked ? ", checked " + new Date(q.checked * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : ""})</span>
+      ${q.error ? `<span class="hot"> · last check failed: ${esc(q.error)}</span>` : ""}</div>
+      ${rows ? `<div class="tablewrap" style="margin-bottom:12px"><table><thead><tr><th class="first">When</th><th class="r">Amount</th><th>Kind</th><th class="hide-sm">Transaction</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="faint" style="margin-bottom:12px">No payments yet.</div>`}`;
+  }).join("");
+}
+$("payWatchSave").addEventListener("click", async () => {
+  $("payWatchNote").textContent = "Saving…";
+  try {
+    const r = await fetch("api/dash/payouts", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({bch: $("payBch").value.trim(), btc: $("payBtc").value.trim()})});
+    const j = await r.json();
+    $("payWatchNote").textContent = r.ok ? ((j.payout_watch.bch || j.payout_watch.btc) ? "Saved: the first check runs now (see Details)." : "Saved: payouts off.") : `Not saved: ${j.error || r.status}`;
+    payWatchShown = "";
+  } catch (err) { $("payWatchNote").textContent = "Not saved: " + err.message; }
+});
+let payWatchShown = null;
+function fillPayWatch(s) {
+  const w = s.payout_watch || {}, sig = JSON.stringify(w);
+  if (sig === payWatchShown || document.activeElement === $("payBch") || document.activeElement === $("payBtc")) return;
+  payWatchShown = sig;
+  $("payBch").value = w.bch || ""; $("payBtc").value = w.btc || "";
+}
+function renderAvalon(s) {
+  const av = (s.miners || []).filter(m => m.kind === "avalon" && m.status !== "offline")
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
+  $("avalonCard").style.display = av.length ? "" : "none";
+  const sig = JSON.stringify(av.map(m => [m.ip, m.name, m.fan_setting, m.fan_target, m.mode_num]));
+  if (sig !== avalonSig) {
+    avalonSig = sig;
+    $("avalonRows").innerHTML = av.map(m => {
+      const id = avId(m.ip), cur = avFanNow(m);
+      const list = AV_FANS.some(([v]) => v === cur) ? AV_FANS
+        : AV_FANS.concat([[cur, cur[0] === "t" ? `Hold ${cur.slice(1)} °C` : `Fixed ${cur}%`]]);
+      const fanOpts = list.map(([v, txt]) => `<option value="${v}"${v === cur ? " selected" : ""}>${txt}</option>`).join("");
+      const modeOpts = [[0, "Low"], [1, "Medium"], [2, "High"]].map(([v, txt]) => `<option value="${v}"${v === m.mode_num ? " selected" : ""}>${txt}</option>`).join("");
+      return `<tr><td class="first"><div class="mname">${esc(m.name)}</div><div class="msub">${esc(m.model || "")}</div></td>
+        <td class="r num" id="${id}-fan"></td><td class="r num" id="${id}-temp"></td><td class="r num" id="${id}-ths"></td></tr>
+        <tr><td class="first" colspan="4" style="border-top:0;padding-top:0"><div class="setting-ctl" style="display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center">
+          <span style="white-space:nowrap">Fan <select data-av-fan="${esc(m.ip)}">${fanOpts}</select> <button class="btn small" type="button" data-av-set="fan" data-ip="${esc(m.ip)}">Apply</button></span>
+          <span style="white-space:nowrap">Work mode <select data-av-mode="${esc(m.ip)}">${modeOpts}</select> <button class="btn small" type="button" data-av-set="mode" data-ip="${esc(m.ip)}">Apply</button></span>
+          <span class="msub" id="${id}-msg">${esc(avalonMsgs[m.ip] || "")}</span></div></td></tr>
+        <tr id="${id}-chipsrow" style="display:none"><td class="first" colspan="4" style="border-top:0;padding-top:2px">
+          <div class="msub chiphd" id="${id}-chiphd"></div><div class="chipgrid" id="${id}-chips"></div></td></tr>`;
+    }).join("");
+  }
+  for (const m of av) {
+    const id = avId(m.ip), el = x => document.getElementById(id + x);
+    if (!el("-fan")) continue;
+    if (m.fan_paused_until && m.fan_paused_until * 1000 > Date.now() && !avalonMsgs[m.ip])
+      el("-msg").textContent = `Fan control paused until ${new Date(m.fan_paused_until * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}: another dashboard or app keeps changing this fan. Use Hold or Fixed in one dashboard only, and Miner auto in the other.`;
+    const how = m.fan_target ? `holding ${m.fan_target} °C` : m.fan_setting ? `fixed ${m.fan_setting}%` : "miner auto";
+    el("-fan").innerHTML = (m.fan != null ? Math.round(m.fan) + "%" : "—") + `<div class="msub">${m.fan_rpm != null ? Math.round(m.fan_rpm) + " rpm · " : ""}${how}</div>`;
+    el("-temp").textContent = (m.temp != null ? Math.round(m.temp) + "°" : "—") + " / " + (m.temp_max != null ? Math.round(m.temp_max) + "°" : "—");
+    el("-ths").textContent = fmtTH(m.ths);
+    const chips = m.chips || [], ts = chips.map(c => c.t).filter(t => t != null);
+    el("-chipsrow").style.display = ts.length ? "" : "none";
+    if (!ts.length) continue;
+    const lo = Math.round(Math.min(...ts)), hi = Math.round(Math.max(...ts));
+    el("-chiphd").textContent = `Each chip's temperature, from the miner: ${lo}–${hi} °C (spread ${hi - lo}°). Orange from ${AV_CHIP_WARM} °C, red from ${AV_CHIP_HOT} °C.`;
+    el("-chips").innerHTML = chips.map((c, i) => {
+      const cls = c.t == null ? "" : c.t >= AV_CHIP_HOT ? " hot" : c.t >= AV_CHIP_WARM ? " warm" : "";
+      const tip = `Chip ${i}` + (c.t != null ? `: ${Math.round(c.t)} °C` : "") + (c.mv != null ? `, ${Math.round(c.mv)} mV` : "");
+      return `<div class="chip${cls}" title="${tip}"><span>Chip ${i}</span><b>${c.t != null ? Math.round(c.t) + "°" : "—"}</b></div>`;
+    }).join("");
+  }
+}
+$("avalonRows").addEventListener("click", e => {
+  const b = e.target.closest("button[data-av-set]");
+  if (!b) return;
+  const ip = b.dataset.ip, what = b.dataset.avSet;
+  const say = t => { avalonMsgs[ip] = t; const el = document.getElementById(avId(ip) + "-msg"); if (el) el.textContent = t; };
+  const sel = $("avalonRows").querySelector(what === "fan" ? `select[data-av-fan="${CSS.escape(ip)}"]` : `select[data-av-mode="${CSS.escape(ip)}"]`);
+  const body = {ip};
+  if (what === "fan") {
+    const v = sel.value;
+    if (v[0] === "t") body.target = +v.slice(1); else body.fan = v === "auto" ? "auto" : +v;
+  } else {
+    if (!confirm(`Set the work mode to ${sel.options[sel.selectedIndex].text}? The miner re-tunes for a few minutes, and its power changes.`)) return;
+    body.mode = +sel.value;
+  }
+  b.disabled = true;
+  say("sending…");
+  fetch("api/dash/avalon", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})
+    .then(r => r.json()).then(r => {
+      b.disabled = false;
+      if (r.error) { say(""); alert(r.error); return; }
+      say(what === "fan" ? (r.fan === "auto" ? "Fan: miner auto" : typeof r.fan === "number" ? `Fan fixed at ${r.fan}%` : `Fan: ${r.fan} (adjusts once a minute)`) : `Work mode set to ${r.mode}`);
+    })
+    .catch(() => { b.disabled = false; say("no answer from the dashboard"); });
+});
+
+// ---- tuning history: each Bitaxe change with its readings before, 40 minutes after, and now
+let tuneHistAll = false, tuneHistHtml = "";
+function tuneHistCell(x) {
+  if (!x) return '<span class="faint">—</span>';
+  const n = (v, u) => v != null ? v + u : "—";
+  return `<span class="num">${n(x.temp != null ? Math.round(x.temp) : null, "°")} / ${n(x.vr != null ? Math.round(x.vr) : null, "°")} · fan ${n(x.fan, "%")}</span>`
+    + `<div class="msub">${n(x.w, " W")} · ${x.err != null ? x.err + " err/min" : "err —"}${x.seen != null ? ` · sees ${Math.round(x.seen * 100)}%` : ""}</div>`;
+}
+function renderTuneHistory(s) {
+  const ev = (s.tuning || []).slice().reverse();
+  $("tuneHistWrap").style.display = ev.length ? "" : "none";
+  if (!ev.length) return;
+  const live = {}, latest = {};
+  for (const m of s.miners || []) live[m.name] = m;
+  for (const e of ev) if (!(e.name in latest)) latest[e.name] = e;
+  const now = (e) => {
+    const m = live[e.name];
+    if (latest[e.name] !== e || !m || m.frequency !== e.to.freq || m.core_mv !== e.to.mv || m.status === "offline") return null;
+    const ref = m.ths_long || m.ths;
+    return {temp: m.temp, vr: m.temp2, fan: m.fan != null ? Math.round(m.fan) : null, w: m.power != null ? Math.round(m.power * 10) / 10 : null,
+            err: m.errors_per_min, seen: m.pool_ths != null && ref ? m.pool_ths / ref : null};
+  };
+  const shown = tuneHistAll ? ev : ev.slice(0, 3);
+  const html = shown.map(e => {
+    const when = new Date(e.at * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
+    const ch = e.from.mv === e.to.mv ? `${e.from.freq} → <b>${e.to.freq}</b> MHz<div class="msub">${e.to.mv} mV</div>`
+      : `${e.from.freq} → <b>${e.to.freq}</b> MHz<div class="msub">${e.from.mv} → <b>${e.to.mv}</b> mV</div>`;
+    return `<tr><td class="first num">${esc(when)}</td><td><div class="mname">${esc(e.name)}</div></td><td class="num">${ch}</td>`
+      + `<td>${tuneHistCell(e.before)}</td><td>${tuneHistCell(e.after)}</td><td>${tuneHistCell(now(e))}</td></tr>`;
+  }).join("");
+  if (html !== tuneHistHtml) { tuneHistHtml = html; $("tuneHistRows").innerHTML = html; }
+  $("tuneHistMore").textContent = ev.length > 3 ? (tuneHistAll ? "Show the latest 3" : `Show all ${ev.length}`) : "";
+}
+$("tuneHistMore").addEventListener("click", e => { e.preventDefault(); tuneHistAll = !tuneHistAll; tuneHistHtml = ""; if (state) renderTuneHistory(state); });
+
+function renderSolo(s) {
+  const so = s.solo45 || {};
+  $("setupCard").style.display = so.needs_setup ? "" : "none";
+  const sg = so.stall_guard;
+  if (sg) {
+    if (document.activeElement !== $("guardS")) $("guardS").value = sg.seconds;
+    const ev = sg.events || [];
+    $("guardNote").textContent = sg.seconds > 0 ? (ev.length ? `stepped in ${ev.length} time${ev.length > 1 ? "s" : ""}` : "hasn't needed to step in") : "off";
+    if (ev.length) {
+      const e = ev[ev.length - 1];
+      $("guardNote").textContent += ` · last: ${new Date(e.at * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"})}, block ${e.height.toLocaleString()} after ${e.waited_s} s`;
+    }
+  }
+  if (so.default_address != null && document.activeElement !== $("payAddr")) $("payAddr").value = so.default_address;
+  if (so.force_default_address != null && !payForceBusy) $("payForce").checked = !!so.force_default_address;
+  if (so.empty_first != null && !emptyFirstBusy) $("emptyFirst").checked = !!so.empty_first;
+  if (so.empty_hold_s != null && document.activeElement !== $("emptyHold")) $("emptyHold").value = so.empty_hold_s;
+  if (so.template_refresh_s != null && document.activeElement !== $("refreshS")) {
+    $("refreshS").value = so.template_refresh_s;
+    $("refreshNote").textContent = `now ${so.template_refresh_s} s`;
+  }
+  const ws = (so.workers || []).slice().sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
+  soloNames = ws.map(w => w.name);
+  const sig = ws.map(w => w.name + (w.protocol || "") + JSON.stringify(w.override || {})).join("|");
+  const editing = document.activeElement && $("soloWorkers").contains(document.activeElement);
+  if (sig !== soloSig && !editing) {
+    soloSig = sig;
+    $("soloWorkers").innerHTML = ws.length ? ws.map((w, i) => `<tr>
+      <td class="first"><div class="mname">${esc(w.name)}</div><div class="msub">${esc(w.ip)} · ${/^SV2/.test(w.protocol || "") ? "Stratum V2" : "Stratum V1"}</div></td>
+      <td>${esc(settingText(w.override))}</td>
+      <td class="r num" id="sd${i}"></td><td class="r num" id="st${i}"></td><td class="r num" id="ss${i}"></td>
+      <td><div class="setting-ctl" data-name="${esc(w.name)}">
+        <select><option value="auto">Automatic</option><option value="share_seconds">Seconds per share</option><option value="diff">Fixed difficulty</option></select>
+        <input type="number" min="0" step="any" placeholder="value" style="display:none">
+        <button class="btn small" type="button">Save</button>
+      </div></td></tr>`).join("")
+      : `<tr><td class="first faint" colspan="6">No miners on Solo45 right now.</td></tr>`;
+  }
+  ws.forEach((w, i) => {
+    const el = id => $(id + i);
+    if (!el("sd")) return;
+    el("sd").textContent = fmtDiff(w.diff);
+    el("st").textContent = w.hashrate_5m ? fmtDur(w.diff * 2 ** 32 / w.hashrate_5m) : "—";
+    const rej = Object.values(w.rejected || {}).reduce((a, b) => a + b, 0);
+    el("ss").innerHTML = Number(w.accepted).toLocaleString() + (rej ? `<span class="faint"> / ${rej} rejected</span>` : "");
+  });
+}
+
+$("soloAll").querySelector("select").addEventListener("change", e => {
+  const input = $("soloAll").querySelector("input");
+  input.style.display = e.target.value === "auto" ? "none" : "";
+  input.placeholder = e.target.value === "diff" ? "e.g. 2000" : "e.g. 10";
+});
+$("soloAll").querySelector("button").addEventListener("click", async e => {
+  const mode = $("soloAll").querySelector("select").value, val = parseFloat($("soloAll").querySelector("input").value);
+  const note = $("soloAllNote"), names = soloNames.slice();
+  if (mode !== "auto" && !(val > 0)) { note.textContent = "Enter a number first."; return; }
+  if (!names.length) { note.textContent = "No miners on Solo45 right now."; return; }
+  const body = mode === "auto" ? {} : {[mode]: val};
+  if (!confirm(`Set all ${names.length} miners on Solo45 to “${settingText(body)}”?`)) return;
+  e.target.disabled = true;
+  const failed = [];
+  for (const [i, name] of names.entries()) {
+    note.textContent = `Saving ${i + 1} of ${names.length}…`;
+    if (!await saveSetting(name, body, $("soloNote"))) failed.push(name);
+  }
+  e.target.disabled = false;
+  note.textContent = failed.length ? `Saved ${names.length - failed.length} of ${names.length}; not saved: ${failed.join(", ")}`
+    : `All ${names.length} miners are now on “${settingText(body)}”.`;
+});
+
+async function saveSetting(name, body, note) {
+  note.textContent = "Saving…";
+  try {
+    const r = await fetch("/api/solo45/worker", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(Object.assign({name}, body))});
+    const j = await r.json();
+    note.textContent = r.ok ? `Saved: ${name} is now on “${settingText(j.override)}”.` : `Not saved: ${j.error || r.status}`;
+    return r.ok;
+  } catch (e) {
+    note.textContent = "Not saved: " + e.message;
+    return false;
+  }
+}
+
+// the $/kWh under the power figure is a shortcut to the electricity price setting
+$("kEff").addEventListener("click", e => {
+  if (!e.target.closest(".kwh-link")) return;
+  e.preventDefault();
+  showTab("settings");
+  $("kwhPrice").scrollIntoView({behavior: "smooth", block: "center"});
+  setTimeout(() => { $("kwhPrice").focus(); $("kwhPrice").select(); }, 450);
+});
+
+$("kwhSave").addEventListener("click", async () => {
+  const price = parseFloat($("kwhPrice").value), currency = $("kwhCur").value.trim() || "$";
+  if (!(price >= 0 && price <= 5)) { $("kwhNote").textContent = "Enter your price per kWh, for example 0.12."; return; }
+  $("kwhSave").disabled = true;
+  $("kwhNote").textContent = "Saving…";
+  try {
+    const r = await fetch("/api/dash/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({kwh_price: price, currency})});
+    const j = await r.json();
+    $("kwhNote").textContent = r.ok ? `Saved: ${j.currency}${j.kwh_price} per kWh` : `Not saved: ${j.error || r.status}`;
+    if (r.ok && state && state.totals) Object.assign(state.totals, {kwh_price: j.kwh_price, currency: j.currency});
+  } catch (e) {
+    $("kwhNote").textContent = "Not saved: " + e.message;
+  }
+  $("kwhSave").disabled = false;
+  $("kwhPrice").blur(); $("kwhCur").blur();
+});
+
+function renderExtraMiners() {
+  const list = (state && state.totals && state.totals.extra_miners) || [];
+  const names = {};
+  for (const m of (state && state.miners) || []) if (m.ip) names[m.ip] = m.name;
+  const key = JSON.stringify([list, list.map(ip => names[ip] || "")]);
+  if (key === extraShown) return;  // don't rebuild (and lose a pending click) on every update
+  extraShown = key;
+  $("extraMiners").innerHTML = list.map(ip =>
+    `<span class="chip" style="display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line, #333);border-radius:999px;padding:3px 4px 3px 10px">`
+    + `${esc(names[ip] && names[ip] !== ip ? names[ip] + " · " : "")}${esc(ip)}`
+    + `<button class="btn small" type="button" data-rm="${esc(ip)}" title="Remove ${esc(ip)} from the dashboard">Remove</button></span>`).join("");
+}
+async function minerPost(body) {
+  const r = await fetch("/api/dash/miner", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if (r.ok && state && state.totals) { state.totals.extra_miners = j.miners || []; renderExtraMiners(); }
+  return [r, j];
+}
+$("addIpBtn").addEventListener("click", async () => {
+  const ip = $("addIp").value.trim();
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) { $("addIpNote").textContent = "Enter the miner's IP address, like 192.168.1.50."; return; }
+  $("addIpBtn").disabled = true;
+  $("addIpNote").textContent = `Asking ${ip}…`;
+  try {
+    const [r, j] = await minerPost({action: "add", ip});
+    $("addIpNote").textContent = !r.ok ? `Not added: ${j.error || r.status}`
+      : j.already ? `${ip} is already in the list.`
+      : `Added ${j.name || ip}${j.model ? " (" + j.model + ")" : ""}. It shows in the miners table within a few seconds.`;
+    if (r.ok) $("addIp").value = "";
+  } catch (e) {
+    $("addIpNote").textContent = "Not added: " + e.message;
+  }
+  $("addIpBtn").disabled = false;
+});
+$("addIp").addEventListener("keydown", e => { if (e.key === "Enter") $("addIpBtn").click(); });
+$("extraMiners").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-rm]");
+  if (!b) return;
+  const ip = b.dataset.rm;
+  if (b.dataset.armed !== "1") {  // a second click confirms
+    b.dataset.armed = "1"; b.textContent = "Sure?";
+    setTimeout(() => { if (b.isConnected) { b.dataset.armed = ""; b.textContent = "Remove"; } }, 4000);
+    return;
+  }
+  b.disabled = true;
+  try {
+    const [r, j] = await minerPost({action: "remove", ip});
+    $("addIpNote").textContent = !r.ok ? `Not removed: ${j.error || r.status}`
+      : j.connected ? `Removed ${ip} from the list. It stays in the miners table while it's connected to Solo45.`
+      : `Removed ${ip}.`;
+  } catch (err) {
+    $("addIpNote").textContent = "Not removed: " + err.message;
+  }
+  extraShown = ""; renderExtraMiners();
+});
+
+$("refreshSave").addEventListener("click", async () => {
+  const v = parseFloat($("refreshS").value);
+  if (!(v >= 1 && v <= 120)) { $("refreshNote").textContent = "Pick a number from 1 to 120."; return; }
+  $("refreshSave").disabled = true;
+  $("refreshNote").textContent = "Saving…";
+  try {
+    const r = await fetch("/api/solo45/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({template_refresh_s: v})});
+    const j = await r.json();
+    $("refreshNote").textContent = r.ok ? `Saved: every ${j.template_refresh_s} s` : `Not saved: ${j.error || r.status}`;
+  } catch (e) {
+    $("refreshNote").textContent = "Not saved: " + e.message;
+  }
+  $("refreshSave").disabled = false;
+  $("refreshS").blur();
+});
+
+// ---- payout address
+async function savePayout(input, button, note) {
+  const address = input.value.trim();
+  if (!address) { note.textContent = "Paste your Bitcoin address first."; return; }
+  if (state && state.solo45 && state.solo45.default_address && !confirm("Pay found blocks to " + address + "?")) return;
+  button.disabled = true;
+  note.textContent = "Checking with your node…";
+  try {
+    const r = await fetch("/api/solo45/payout", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({address})});
+    const j = await r.json();
+    note.textContent = r.ok ? "Saved" : "Not saved: " + (j.error || r.status);
+    if (r.ok) input.blur();
+  } catch (e) {
+    note.textContent = "Not saved: " + e.message;
+  }
+  button.disabled = false;
+}
+$("setupSave").addEventListener("click", () => savePayout($("setupAddr"), $("setupSave"), $("setupNote")));
+$("guardSave").addEventListener("click", async () => {
+  const v = parseFloat($("guardS").value);
+  if (!(v === 0 || (v >= 20 && v <= 600))) { $("guardNote").textContent = "Pick 20 to 600 seconds, or 0 for off."; return; }
+  $("guardSave").disabled = true;
+  try {
+    const r = await fetch("/api/solo45/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({stall_guard_s: v})});
+    const j = await r.json();
+    $("guardNote").textContent = r.ok ? (j.stall_guard_s ? `Saved: ${j.stall_guard_s} s` : "Saved: off") : `Not saved: ${j.error || r.status}`;
+  } catch (e) {
+    $("guardNote").textContent = "Not saved: " + e.message;
+  }
+  $("guardSave").disabled = false;
+  $("guardS").blur();
+});
+$("paySave").addEventListener("click", () => savePayout($("payAddr"), $("paySave"), $("payNote")));
+$("emptyFirst").addEventListener("change", async () => {
+  const on = $("emptyFirst").checked;
+  emptyFirstBusy = true;
+  try {
+    const r = await fetch("/api/solo45/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({empty_first: on})});
+    const j = await r.json();
+    if (!r.ok) { $("emptyFirst").checked = !on; alert(`Not saved: ${j.error || r.status}`); }
+  } catch (e) { $("emptyFirst").checked = !on; alert("Not saved: " + e.message); }
+  emptyFirstBusy = false;
+});
+$("emptyHold").addEventListener("change", async () => {
+  const v = Number($("emptyHold").value);
+  if (!(Number.isInteger(v) && v >= 1 && v <= 40)) { $("emptyHoldNote").textContent = "Pick 1 to 40 seconds."; return; }
+  $("emptyHoldNote").textContent = "Saving…";
+  try {
+    const r = await fetch("/api/solo45/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({empty_hold_s: v})});
+    const j = await r.json();
+    $("emptyHoldNote").textContent = r.ok ? `Saved: ${j.empty_hold_s} s` : `Not saved: ${j.error || r.status}`;
+    if (r.ok) $("emptyHold").blur();
+  } catch (e) { $("emptyHoldNote").textContent = "Not saved: " + e.message; }
+});
+$("payForce").addEventListener("change", async () => {
+  const on = $("payForce").checked;
+  payForceBusy = true;
+  $("payForceNote").textContent = "Saving…";
+  try {
+    const r = await fetch("/api/solo45/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({force_default_address: on})});
+    const j = await r.json();
+    if (r.ok) $("payForceNote").textContent = j.force_default_address ? "Saved: every miner pays your address" : "Saved: miners can pay the address in their username";
+    else { $("payForceNote").textContent = `Not saved: ${j.error || r.status}`; $("payForce").checked = !on; }
+  } catch (e) {
+    $("payForceNote").textContent = "Not saved: " + e.message;
+    $("payForce").checked = !on;
+  }
+  payForceBusy = false;
+});
+
+// ---- template policy
+const polReason = r => ({inscriptions: "inscriptions", runes: "Runes", opreturn: "OP_RETURN", baremultisig: "bare multisig",
+                         minfee: "low fee", child: "child of skipped"}[r] || r);
+const sats = v => (v >= 1e6 ? (v / 1e8).toFixed(5) + " BTC" : Math.round(v).toLocaleString() + " sats");
+document.querySelectorAll("#policyCard select[data-rule]").forEach(sel => {
+  sel.innerHTML = '<option value="off">Off</option><option value="watch">Watch</option><option value="filter">Filter</option>';
+});
+let polFilled = false;
+function renderPolicy(s) {
+  const p = (s.solo45 || {}).policy;
+  if (!p) { $("polNow").textContent = "Solo45 hasn't reported its policy yet."; return; }
+  if (!polFilled && !$("policyCard").contains(document.activeElement)) {
+    $("polMode").value = p.mode;
+    document.querySelectorAll("#policyCard select[data-rule]").forEach(sel => {
+      const r = p.rules[sel.dataset.rule] || {};
+      sel.value = !r.on ? "off" : r.watch ? "watch" : "filter";
+    });
+    $("polOpBytes").value = (p.rules.opreturn || {}).max_bytes ?? 83;
+    $("polMinFee").value = (p.rules.minfee || {}).sat_vb ?? 1;
+    polFilled = true;
+  }
+  const c = p.current, filter = p.mode === "filter";
+  const watching = !filter || Object.values(p.rules).some(r => r.on && r.watch);
+  const why = by => Object.entries(by || {}).map(([k, v]) => `${polReason(k)} ${v.txs}`).join(", ");
+  const count = (n, fees) => `<b>${(n || 0).toLocaleString()}</b> (${sats(fees || 0)})`;
+  if (p.mode === "off") {
+    $("polNow").innerHTML = "<span>The policy is off: Solo45 mines the node's template unchanged.</span>";
+  } else if (c) {
+    const now = [];
+    if (filter) now.push(`skipping ${count(c.skipped, c.fees_skipped)} of ${c.txs.toLocaleString()} transactions`);
+    if (watching)
+      now.push(`${filter ? "watch rules would also skip" : "would skip"} ${count(c.watched, c.fees_watched)}${filter ? "" : ` of ${c.txs.toLocaleString()} transactions`}`);
+    $("polNow").innerHTML = `<span>Now mining block ${c.height.toLocaleString()} (${sats(c.fees)} in fees): ${now.join("; ")}</span>`
+      + (p.fallback_height ? `<span style="color:var(--bad)">Block ${p.fallback_height}: the filtered job failed the node's check, so Solo45 mined the node's own template</span>` : "");
+  } else {
+    $("polNow").textContent = "Waiting for the next job…";
+  }
+  // totals kept across restarts: last 24 hours, 7 days and 30 days (or since the first saved block)
+  const perRows = [];
+  let prevBlocks = -1;
+  for (const x of (p.periods || []).filter(x => x.blocks)) {
+    if (x.blocks === prevBlocks) continue;  // nothing older saved yet, so a longer period would repeat the row
+    prevBlocks = x.blocks;
+    const partial = p.history_since && p.history_since > Date.now() / 1000 - x.seconds;
+    const label = partial ? "Since " + new Date(p.history_since * 1000).toLocaleDateString([], {month: "short", day: "numeric"}) : "Last " + x.label;
+    perRows.push(`<tr><td class="first">${label}</td><td class="r num">${x.blocks.toLocaleString()}</td>`
+      + `<td class="r num">${x.skipped.toLocaleString()}</td><td class="r num">${sats(x.fees_skipped)}</td>`
+      + `<td class="r num">${x.fees ? fmtPct(x.fees_skipped / x.fees) : "—"}</td>`
+      + `<td class="r num">${x.watched ? `${x.watched.toLocaleString()} <span class="muted">${sats(x.fees_watched)}</span>` : "—"}</td></tr>`);
+  }
+  $("polPeriodsWrap").style.display = perRows.length && p.mode !== "off" ? "" : "none";
+  $("polPeriods").innerHTML = perRows.join("");
+  $("polRows").innerHTML = (p.recent || []).map(e => `<tr><td class="first num">${e.height.toLocaleString()}</td>`
+    + `<td class="r num">${e.txs}</td><td class="r num">${e.skipped}</td><td class="r num">${sats(e.fees_skipped)}</td>`
+    + `<td class="r num">${e.watched ? `${e.watched} <span class="muted">${sats(e.fees_watched)}</span>` : "—"}</td>`
+    + `<td>${[esc(why(e.by_rule)), e.watched ? `<span class="muted">watch: ${esc(why(e.watch_by_rule))}</span>` : ""].filter(Boolean).join(" ") || "—"}</td></tr>`).join("")
+    || `<tr><td colspan="6" class="faint">No finished blocks yet since Solo45 started.</td></tr>`;
+}
+
+$("polSave").addEventListener("click", async () => {
+  const rules = {};
+  document.querySelectorAll("#policyCard select[data-rule]").forEach(sel => {
+    rules[sel.dataset.rule] = {on: sel.value !== "off", watch: sel.value === "watch"};
+  });
+  rules.opreturn.max_bytes = parseInt($("polOpBytes").value);
+  rules.minfee.sat_vb = parseFloat($("polMinFee").value);
+  if (!(rules.opreturn.max_bytes >= 0) || !(rules.minfee.sat_vb >= 0)) { $("polNote").textContent = "Fill in both numbers."; return; }
+  const mode = $("polMode").value;
+  if (mode === "filter" && Object.values(rules).some(r => r.on && !r.watch) && !confirm("Leave these transactions out of the blocks your miners work on? Their fees are given up, and every job is still checked by your node.")) return;
+  $("polSave").disabled = true;
+  $("polNote").textContent = "Saving…";
+  try {
+    const r = await fetch("/api/solo45/policy", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({mode, rules})});
+    const j = await r.json();
+    $("polNote").textContent = r.ok ? `Saved: ${{off: "off", watch: "watch only", filter: "on"}[j.mode]}` : `Not saved: ${j.error || r.status}`;
+    if (r.ok) polFilled = false;
+  } catch (e) {
+    $("polNote").textContent = "Not saved: " + e.message;
+  }
+  $("polSave").disabled = false;
+});
+
+// ---- phone alerts (ntfy)
+let ntFilled = false;
+function randomTopic() {
+  const abc = "abcdefghijkmnpqrstuvwxyz23456789", b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return "solo45-" + Array.from(b, x => abc[x % abc.length]).join("");
+}
+async function ntLoad(refill) {
+  let n;
+  try {
+    const r = await fetch("/api/notify/status");
+    if (!r.ok) { $("ntNote").textContent = r.status === 403 ? "Open the dashboard through your Umbrel to set up alerts." : "Couldn't load the alert settings."; return; }
+    n = await r.json();
+  } catch (e) { return; }
+  if (refill || (!ntFilled && !$("notifyCard").contains(document.activeElement))) {
+    $("ntOn").checked = n.on;
+    $("ntTopic").value = n.topic || "";
+    $("ntMin").value = n.after_min;
+    $("ntServer").value = n.server === "https://ntfy.sh" ? "" : n.server;
+    $("ntToken").value = "";
+    $("ntToken").placeholder = n.token_set ? "saved (type to replace)" : "only for a protected server";
+    document.querySelectorAll("#notifyCard [data-nt]").forEach(cb => { cb.checked = n.events[cb.dataset.nt] !== false; });
+    ntFilled = true;
+  }
+  $("ntSub").innerHTML = !n.topic ? "" : privacy ? " (hidden in screenshot mode)"
+    : ` <b>${esc(n.topic)}</b>${n.server !== "https://ntfy.sh" ? ` on ${esc(n.server)}` : ""}`;
+  $("ntLog").innerHTML = (n.log || []).length ? "<span>Last alerts:</span>" + n.log.slice(0, 5).map(e =>
+    `<span>${new Date(e.t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"})} · ${esc(e.title)}</span>`).join("") : "";
+}
+$("ntNew").addEventListener("click", () => {
+  $("ntTopic").value = randomTopic();
+  $("ntNote").textContent = "New topic: save it, then subscribe to it in the ntfy app.";
+});
+$("ntSave").addEventListener("click", async () => {
+  if (!$("ntTopic").value.trim()) $("ntTopic").value = randomTopic();
+  const events = {};
+  document.querySelectorAll("#notifyCard [data-nt]").forEach(cb => { events[cb.dataset.nt] = cb.checked; });
+  const body = {on: $("ntOn").checked, topic: $("ntTopic").value.trim(), after_min: parseInt($("ntMin").value) || 10,
+                events, server: $("ntServer").value.trim() || "https://ntfy.sh", click: location.origin};
+  if ($("ntToken").value.trim()) body.token = $("ntToken").value.trim();
+  $("ntSave").disabled = true;
+  try {
+    const r = await fetch("/api/notify/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const j = await r.json();
+    $("ntNote").textContent = r.ok ? (j.on ? "Saved: alerts are on." : "Saved: alerts are off.") : `Not saved: ${j.error || r.status}`;
+    if (r.ok) await ntLoad(true);
+  } catch (e) {
+    $("ntNote").textContent = "Not saved: " + e.message;
+  }
+  $("ntSave").disabled = false;
+});
+$("ntWeek").addEventListener("click", async () => {
+  $("ntNote").textContent = "Sending…";
+  try {
+    const r = await fetch("api/notify/weekly", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+    const j = await r.json();
+    $("ntNote").textContent = r.ok ? "Sent: the week so far is on your phone." : `Not sent: ${j.error || r.status}`;
+  } catch (err) { $("ntNote").textContent = "Not sent: " + err.message; }
+});
+$("ntTest").addEventListener("click", async () => {
+  $("ntTest").disabled = true;
+  $("ntNote").textContent = "Sending…";
+  try {
+    const r = await fetch("/api/notify/test", {method: "POST"});
+    const j = await r.json();
+    $("ntNote").textContent = r.ok ? "Test sent: check your phone." : `Not sent: ${j.error || r.status}`;
+    if (r.ok) ntLoad();
+  } catch (e) {
+    $("ntNote").textContent = "Not sent: " + e.message;
+  }
+  $("ntTest").disabled = false;
+});
+ntLoad();
+setInterval(ntLoad, 60000);
+
+$("soloWorkers").addEventListener("change", e => {
+  if (e.target.tagName !== "SELECT") return;
+  const input = e.target.parentElement.querySelector("input");
+  input.style.display = e.target.value === "auto" ? "none" : "";
+  input.placeholder = e.target.value === "diff" ? "e.g. 2000" : "e.g. 10";
+});
+$("soloWorkers").addEventListener("click", async e => {
+  if (e.target.tagName !== "BUTTON") return;
+  const ctl = e.target.closest(".setting-ctl");
+  const mode = ctl.querySelector("select").value, val = parseFloat(ctl.querySelector("input").value);
+  if (mode !== "auto" && !(val > 0)) { $("soloNote").textContent = "Enter a number first."; return; }
+  e.target.disabled = true;
+  await saveSetting(ctl.dataset.name, mode === "auto" ? {} : {[mode]: val}, $("soloNote"));
+  e.target.disabled = false;
+});
+
+// ---- best share today
+const luckStyle = {"very lucky": "background:var(--ok-bg);color:var(--ok)", "lucky": "background:color-mix(in srgb, var(--solo45) 18%, transparent);color:var(--solo45)",
+                   "normal": "background:var(--panel-2);color:var(--muted)", "quiet": "background:var(--panel-2);color:var(--faint)"};
+const luckPill = tag => tag ? `<span class="pill" style="${luckStyle[tag]}">${tag === "very lucky" ? "🍀 very lucky" : tag === "lucky" ? "✨ lucky" : tag}</span>` : `<span class="faint">—</span>`;
+const fmtRatio = r => r == null ? "—" : r >= 10 ? Math.round(r) + "×" : r >= 1 ? r.toFixed(1) + "×" : r.toFixed(2) + "×";
+function renderBestToday(s) {
+  const bt = s.best_today;
+  if (!bt || !bt.miners || !bt.miners.length) { $("btRows").innerHTML = `<tr><td class="first faint" colspan="6">Collecting today's shares…</td></tr>`; return; }
+  const f = bt.fleet, nd = s.totals.netdiff;
+  $("btFleet").innerHTML = `<span>Best on Solo45 today <b class="num">${fmtDiff(f.best)}</b>${f.name ? ` (${esc(f.name)})` : ""}</span>`
+    + `<span>typical so far <b class="num">${fmtDiff(f.typical)}</b></span><span>${luckPill(f.tag)}</span>`
+    + (nd && f.best ? `<span>${f.best / nd >= 0.001 ? fmtPct(f.best / nd) : "1/" + fmtDiff(nd / f.best)} of a block</span>` : "")
+    + (bt.since ? `<span class="faint">counting since ${new Date(bt.since * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}${bt.miners.some(m => !m.exact) ? " · *miners on other pools: only new records since their restart" : ""}</span>` : "");
+  $("btRows").innerHTML = bt.miners.map(m => `<tr>
+      <td class="first"><div class="mname">${esc(m.name)}</div></td>
+      <td class="r num">${m.best ? fmtDiff(m.best) : m.exact ? '<span class="faint">none yet</span>' : '<span class="faint" title="Miners on other pools only report their best since restart, so a new best shows here only when it beats that record. Exact once it moves to Solo45.">not on Solo45*</span>'}</td>
+      <td class="r num">${m.at ? clock(m.at * 1000) : "—"}</td>
+      <td class="r num">${fmtDiff(m.typical)}</td>
+      <td class="r num">${fmtRatio(m.ratio)}</td>
+      <td>${luckPill(m.tag)}</td></tr>`).join("");
+  renderJourney("btJourney", (s.journey || {}).today, s.now_ms, "today's best share");
+}
+
+// ---- journey to beat the best share: Solo45's work since that share against the average work it takes to find a
+// bigger one (best × 2^32 hashes). For fun: every hash is a fresh try, so the next share's odds never build up.
+function renderJourney(id, j, nowMs, what) {
+  const el = $(id);
+  if (!j || !j.best) { el.style.display = "none"; return; }
+  const p = j.progress || 0, scale = Math.max(1.25, p * 1.05), pc = v => v >= 0.001 ? (v * 100).toFixed(1) + "%" : "<0.1%";
+  el.style.display = "";
+  // a past day's best (this month's card): its date, and "at least" when that day didn't keep the share's time
+  const day = j.date ? new Date(j.date + "T12:00:00").toLocaleDateString([], {month: "short", day: "numeric"}) : "";
+  const least = j.at_known === false ? "at least " : "";
+  el.innerHTML = `<div class="jt">Journey to beat ${what} (${fmtDiff(j.best)}${j.name ? ", " + esc(j.name) : ""}${day ? ", " + day : ""})</div>
+    <div class="jbar" title="${pc(p)} of the average work it takes to beat it"><span style="width:${Math.min(100, p / scale * 100)}%"></span><i class="jexp" style="left:${100 / scale}%"></i></div>
+    <div class="js">Solo45 has been mining for ${least}<b>${fmtDur(Math.max(0, nowMs / 1000 - j.at))}</b> since ${what} of <b>${fmtDiff(j.best)}</b>.<br>
+    ${j.expected_s ? `At the current ${fmtTH(j.ths)}, it takes about <b>${fmtDur(j.expected_s)}</b> on average to beat it.<br>` : ""}
+    That's ${least}<b>${pc(p)}</b> of that expected work done, with a <b>${pc(j.chance)}</b> chance of having beaten it by now.</div>`;
+}
+
+// ---- best share by miner: a round since the owner last pressed Refresh, next to today and all time
+function renderRound(s) {
+  const r = s.best_round || {}, today = {}, ever = {};
+  for (const m of (s.best_today || {}).miners || []) today[m.name] = m.best;
+  for (const [n, v] of Object.entries(s.miner_best_ever || {})) ever[n] = v;
+  for (const m of s.miners || []) ever[m.name] = Math.max(ever[m.name] || 0, m.best || 0);
+  for (const [n, v] of Object.entries(today)) ever[n] = Math.max(ever[n] || 0, v || 0);
+  const rows = (r.miners || []).slice();
+  // miners hashing on Solo45 with no share in this round yet still get a row
+  for (const m of s.miners || []) if (m.pool === OWN && m.status !== "offline" && !rows.some(x => x.name === m.name)) rows.push({name: m.name, best: 0, at: null});
+  $("roundSince").textContent = r.since ? "since Refresh at " + new Date(r.since * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}) : "";
+  $("roundRows").innerHTML = rows.length ? rows.map((m, i) => `<tr>
+      <td class="first"><div class="mname">${i === 0 && m.best ? '<span class="pill leader">Leader</span> ' : ""}${esc(m.name)}</div></td>
+      <td class="r num"><b>${m.best ? fmtDiff(m.best) : '<span class="faint">none yet</span>'}</b></td>
+      <td class="r num">${m.at ? new Date(m.at * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : "—"}</td>
+      <td class="r num">${today[m.name] ? fmtDiff(today[m.name]) : "—"}</td>
+      <td class="r num">${ever[m.name] ? fmtDiff(ever[m.name]) : "—"}</td></tr>`).join("")
+    : `<tr><td class="first faint" colspan="5">Waiting for the first shares…</td></tr>`;
+  renderJourney("roundJourney", (s.journey || {}).round, s.now_ms, "this round's best share");
+}
+let roundArmed = false;
+$("roundReset").addEventListener("click", async () => {
+  if (!roundArmed) {  // a second click confirms, so a stray tap doesn't wipe the round
+    roundArmed = true;
+    $("roundReset").textContent = "Click again to start over";
+    $("roundNote").textContent = "every miner's best for this round goes back to zero";
+    setTimeout(() => { if (roundArmed) { roundArmed = false; $("roundReset").textContent = "Refresh"; $("roundNote").textContent = "starts a new round for every miner"; } }, 5000);
+    return;
+  }
+  roundArmed = false;
+  $("roundReset").disabled = true;
+  try {
+    const r = await fetch("api/dash/round", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+    const j = await r.json();
+    if (r.ok) {
+      if (state) { state.best_round = {since: j.since, miners: []}; if (state.journey) state.journey.round = null; renderRound(state); }
+      $("roundNote").textContent = "New round started for every miner";
+    } else $("roundNote").textContent = "Not started: " + (j.error || r.status);
+  } catch (e) {
+    $("roundNote").textContent = "Not started: " + e.message;
+  }
+  $("roundReset").textContent = "Refresh";
+  $("roundReset").disabled = false;
+});
+
+// ---- luck & work, best share history
+function renderWork(s) {
+  const w = s.work;
+  if (w) {
+    const now = Date.now() / 1000, d = new Date();
+    const monthEnd = new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime() / 1000;
+    const rate = w.since && now > w.since + 600 ? w.blocks / (now - w.since) : null;
+    const projected = rate != null ? w.blocks + rate * (monthEnd - now) : null;
+    const pct = v => { const p = v * 100; return (p >= 10 ? p.toFixed(0) : p >= 0.1 ? p.toFixed(2) : p > 0 ? p.toPrecision(2) : "0") + "%"; };
+    const since = w.since ? new Date(w.since * 1000) : null;
+    const partial = since && (since.getDate() > 1 || since.getHours() > 1);
+    $("workBox").innerHTML = `<div class="stat"><div class="label">Work done this month, as a share of one block</div>
+        <div class="v num">${pct(w.blocks)}</div>
+        <div class="meter"><span style="width:${Math.min(100, w.blocks * 100)}%"></span></div>
+        <div class="s">${projected != null ? `on pace for about <b>${pct(projected)}</b> by the end of the month` : "…"}${partial ? ` · counting since ${since.toLocaleDateString([], {month: "short", day: "numeric"})}` : ""}</div>
+        <div class="s">A solo miner's chance of at least one block this month is about ${pct(1 - Math.exp(-(projected || w.blocks)))}. The work doesn't carry over: every hash is a fresh try.</div>
+        ${w.prev ? `<div class="s">Last month (${esc(w.prev.month)}): ${pct(w.prev.blocks)} of a block</div>` : ""}</div>`;
+  }
+  const hist = (s.best_history || []).slice().reverse();
+  const bt = s.best_today && s.best_today.fleet;
+  const rows = [];
+  if (bt && bt.best) rows.push({date: "Today (so far)", best: bt.best, name: bt.name, typical: bt.typical, tag: bt.tag});
+  for (const h of hist) rows.push(h);
+  $("histRows").innerHTML = rows.length ? rows.map(h => `<tr>
+      <td class="first">${esc(h.date)}</td><td class="r num">${fmtDiff(h.best)}</td><td>${esc(h.name || "—")}</td>
+      <td class="r num">${h.typical ? fmtRatio(h.best / h.typical) : "—"}</td><td>${luckPill(h.tag)}</td></tr>`).join("")
+    : `<tr><td class="first faint" colspan="5">The first day is saved at midnight.</td></tr>`;
+  renderJourney("monthJourney", (s.journey || {}).month, s.now_ms, "this month's best share");
+}
+
+// ---- network & node
+const ADJ_MIN_BLOCKS = 200;  // the next-difficulty estimate needs this many blocks of the current period
+function renderNode(s) {
+  const n = s.node || {}, so = s.solo45 || {};
+  if (!n.ok) { $("nodeStats").innerHTML = `<span class="faint">${n.error ? "Can't reach your node: " + esc(n.error) : "Asking your node…"}</span>`; return; }
+  const days = sec => sec >= 2 * 86400 ? (sec / 86400).toFixed(sec >= 30 * 86400 ? 0 : 1) + " days" : fmtDur(sec);
+  const stat = (label, v, sub) => `<div class="stat"><div class="label">${label}</div><div class="v num">${v}</div><div class="s">${sub || ""}</div></div>`;
+  const early = (n.adj_blocks_done || 0) < ADJ_MIN_BLOCKS;  // a few blocks into a period, the estimate is noise
+  const chg = early ? null : n.adj_change_pct;
+  $("nodeStats").innerHTML =
+      stat("Your node", n.synced ? `<span style="color:var(--ok)">✓ synced</span>` : `<span class="hot">syncing</span>`,
+           `block ${n.height.toLocaleString()} · ${n.peers_in} in / ${n.peers_out} out peers`)
+    + stat("Next difficulty change", chg == null ? "—" : `<span style="color:${chg < 0 ? "var(--ok)" : "var(--warn)"}">${chg > 0 ? "+" : ""}${chg.toFixed(1)}%</span>`,
+           early ? `in ${n.adj_blocks_left.toLocaleString()} blocks · estimate after ${ADJ_MIN_BLOCKS} blocks of the period (${n.adj_blocks_done || 0} so far)`
+                 : `in ${n.adj_blocks_left.toLocaleString()} blocks (~${days(n.adj_eta_s)}) · blocks averaging ${n.adj_avg_min.toFixed(2)} min${chg < 0 ? " · easier for you" : ""}`)
+    + stat("Next block (Solo45 template)", so.reward ? (so.reward / 1e8).toFixed(4) + " BTC" : "—",
+           so.reward ? `${n.subsidy_now} BTC subsidy + ${(so.fees / 1e8).toFixed(4)} fees · ${so.txs} transactions` : "")
+    + stat("Mempool", `${n.mempool_tx.toLocaleString()} tx`,
+           `${n.mempool_mb.toFixed(1)} MB${n.mempool_fees != null ? " · " + n.mempool_fees.toFixed(4) + " BTC in fees" : ""}`)
+    + stat("Halving", `${n.halving_blocks_left.toLocaleString()} blocks`,
+           `at block ${n.halving_height.toLocaleString()}, ~${days(n.halving_eta_s)} · subsidy ${n.subsidy_now} → ${n.subsidy_next} BTC`)
+    + stat("Blockchain on disk", n.size_gb ? n.size_gb.toFixed(0) + " GB" : "—", esc(n.version || ""));
+  $("nodeNote").textContent = "checked " + clock(n.checked * 1000);
+}
+
+// ---- live share feed (from Solo45, newest on top, at most 80 rows on the page)
+const feedRows = [];      // newest first
+const feedSeen = new Set();  // "seq:time" keys, so the first load and the live stream can't double up
+let feedBest = 0, acceptedTimes = [];
+const minerBest = {};  // each miner's best accepted share since this page opened (for the top 3)
+function addShares(list, live) {
+  let changed = false;
+  for (const s of list) {
+    const key = s.seq + ":" + s.t;
+    if (feedSeen.has(key)) continue;
+    feedSeen.add(key);
+    const best = !s.rejected && s.share > feedBest && feedRows.length > 0;
+    if (!s.rejected) {
+      acceptedTimes.push(s.t);
+      if (s.share > feedBest) feedBest = s.share;
+      if (live && s.share > (minerBest[s.worker] || 0)) minerBest[s.worker] = s.share;  // not the shares loaded with the page
+    }
+    feedRows.unshift(Object.assign({}, s, {best, fresh: live}));
+    changed = true;
+  }
+  feedRows.length = Math.min(feedRows.length, 80);
+  if (feedSeen.size > 2000) { feedSeen.clear(); feedRows.forEach(s => feedSeen.add(s.seq + ":" + s.t)); }
+  if (changed) renderFeed();
+}
+function renderFeed() {
+  const now = Date.now() / 1000;
+  acceptedTimes = acceptedTimes.filter(t => now - t < 60);
+  const rej = feedRows.filter(s => s.rejected).length;
+  $("feedHead").innerHTML = `<span><b class="num">${acceptedTimes.length}</b> shares in the last minute</span>`
+    + `<span>best since this page opened: ${Object.entries(minerBest).sort((a, b) => b[1] - a[1]).slice(0, 3)
+        .map(([w, v]) => `<b class="num">${fmtDiff(v)}</b> ${esc(w)}`).join(" · ") || `<b class="num">-</b>`}</span>`
+    + (rej ? `<span style="color:var(--bad)">${rej} rejected in this list</span>` : `<span>0 rejected</span>`);
+  $("feed").innerHTML = feedRows.map(s => {
+    const cls = s.block ? "block" : s.rejected ? "bad" : s.best ? "best" : "";
+    const value = s.block ? `BLOCK! ${fmtDiff(s.share)}`
+      : s.rejected ? `rejected: ${s.rejected}`
+      : `${fmtDiff(s.share)} <span class="faint">/ ${fmtDiff(s.diff)}</span>${s.best ? " ← new best" : ""}`;
+    return `<div class="row ${cls} ${s.fresh ? "new" : ""}"><span class="faint">${new Date(s.t * 1000).toLocaleTimeString([], {hour12: false})}</span>`
+      + `<span>${esc(s.worker)}</span><span class="val">${value}</span><span>${s.block ? "🎉" : s.rejected ? "✗" : "✓"}</span></div>`;
+  }).join("") || `<span class="faint">Waiting for shares…</span>`;
+  feedRows.forEach(s => { s.fresh = false; });
+}
+
+
+function renderBlocks(s) {
+  const sw = s.switch;
+  if (sw && sw.blocks) {
+    const part = (name, v) => v == null ? "" : `<span>${name} <b class="num">${fmtMs(v)}</b></span>`;
+    $("switchStats").innerHTML = `<span>Median new-work time over the last ${sw.blocks} timed blocks:</span>`
+      + part("Solo45", sw.solo45_ms) + part("Datum", sw.datum_ms) + part("Go Brrr", sw.gobrrr_ms);
+  }
+  const rows = [];
+  const bl = s.blocks;
+  // columns for other pools on this Umbrel only show while some recent block has their timing
+  const hasDatum = bl.some(b => b.datum_ms != null), hasGobrrr = bl.some(b => b.gobrrr_ms != null);
+  $("thDatum").style.display = hasDatum ? "" : "none";
+  $("thGobrrr").style.display = hasGobrrr ? "" : "none";
+  for (let i = 0; i < bl.length; i++) {
+    const b = bl[i], prev = bl[i + 1];
+    const gap = prev ? (b.seen_ms - prev.seen_ms) / 1000 : null;
+    const n = Object.keys(b.miners || {}).length;
+    const vals = Object.values(b.miners || {});
+    const slowest = vals.length ? Math.max(...vals) : null;
+    let ck = "—";
+    if (b.gobrrr_ms != null) ck = b.live ? fmtMs(b.gobrrr_ms) : (b.gobrrr_ms < 1000 ? "&lt;1 s" : fmtMs(b.gobrrr_ms));
+    rows.push(`<tr>
+      <td class="first num">${b.height.toLocaleString()}</td>
+      <td class="num">${clock(b.seen_ms)}</td>
+      <td class="r num">${gap != null ? fmtDur(gap) : "—"}</td>
+      <td class="r num">${b.solo45_ms != null ? fmtMs(b.solo45_ms) : "—"}</td>
+      ${hasDatum ? `<td class="r num">${b.datum_ms != null ? fmtMs(b.datum_ms) : "—"}</td>` : ""}
+      ${hasGobrrr ? `<td class="r num">${ck}</td>` : ""}
+      <td class="r num">${b.live ? (n ? `${n} · slowest ${fmtMs(slowest)}` : "…") : '<span class="faint">before start</span>'}</td>
+    </tr>`);
+  }
+  $("blocks").innerHTML = rows.join("");
+}
+
+function renderChart(s) {
+  const h = s.history || [];
+  const svg = $("chart");
+  const W = 600, H = 190, pad = {l: 44, r: 8, t: 10, b: 22};
+  const cs = getComputedStyle(document.documentElement);
+  const line = cs.getPropertyValue("--line").trim(), muted = cs.getPropertyValue("--muted").trim(), text = cs.getPropertyValue("--text").trim();
+  if (h.length < 2) {
+    svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="${muted}" font-size="13">Collecting data — the first points appear within a minute</text>`;
+    $("legend").innerHTML = "";
+    return;
+  }
+  const t0 = h[0][0], t1 = h[h.length - 1][0];
+  const maxV = Math.max(...h.map(p => p[1])) * 1.1 || 1;
+  const x = t => pad.l + (t - t0) / Math.max(1, t1 - t0) * (W - pad.l - pad.r);
+  const y = v => H - pad.b - v / maxV * (H - pad.t - pad.b);
+  const pools = [...new Set(h.flatMap(p => Object.keys(p[2] || {})))];
+  let out = "";
+  for (let i = 0; i <= 3; i++) {
+    const v = maxV * i / 3, yy = y(v);
+    out += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${yy}" y2="${yy}" stroke="${line}" stroke-width="1"/>`;
+    out += `<text x="${pad.l - 6}" y="${yy + 4}" text-anchor="end" fill="${muted}" font-size="10">${Math.round(v)}</text>`;
+  }
+  const hrs = (t1 - t0) / 3600;
+  const step = hrs > 12 ? 4 * 3600 : hrs > 4 ? 3600 : hrs > 1 ? 1800 : 600;
+  for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) {
+    out += `<text x="${x(t)}" y="${H - 6}" text-anchor="middle" fill="${muted}" font-size="10">${new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</text>`;
+  }
+  const path = f => h.map((p, i) => (i ? "L" : "M") + x(p[0]).toFixed(1) + " " + y(f(p)).toFixed(1)).join(" ");
+  out += `<path d="${path(p => p[1])} L${x(t1)} ${y(0)} L${x(t0)} ${y(0)} Z" fill="${text}" opacity=".06"/>`;
+  out += `<path d="${path(p => p[1])}" fill="none" stroke="${text}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`;
+  for (const p of pools) out += `<path d="${path(q => (q[2] || {})[p] || 0)}" fill="none" stroke="${poolColor(p)}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`;
+  svg.innerHTML = out;
+  $("chartRange").textContent = hrs >= 23 ? "last 24 hours" : "since " + new Date(t0 * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) + " · TH/s";
+  $("legend").innerHTML = `<span><i class="dot" style="background:${text}"></i>Total</span>` +
+    pools.map(p => `<span><i class="dot" style="background:${poolColor(p)}"></i>${esc(p)}</span>`).join("");
+}
+
+// ticking "time since block"
+setInterval(() => {
+  if (!state || !state.tip) return;
+  const ago = fmtDur((Date.now() - state.tip.seen_ms) / 1000);
+  if ($("kBlockAgo")) $("kBlockAgo").textContent = ago;
+}, 1000);
+
+// ---- live connection
+function setLive(on, text) {
+  $("live").classList.toggle("on", on);
+  $("live").querySelector("span").textContent = text;
+}
+function connect() {
+  const es = new EventSource("events");
+  es.addEventListener("state", e => { setLive(true, "live"); render(hide(JSON.parse(e.data))); });
+  es.addEventListener("block", e => {
+    const b = hide(JSON.parse(e.data));
+    if (state) { state.tip = b; state.blocks = [b, ...state.blocks.filter(x => x.hash !== b.hash)]; render(state); }
+  });
+  es.addEventListener("shares", e => addShares(hide(JSON.parse(e.data)), true));
+  es.onerror = () => setLive(false, "reconnecting…");
+}
+fetch("api/state").then(r => r.json()).then(s => render(hide(s))).catch(() => {});
+fetch("api/shares").then(r => r.json()).then(list => addShares(hide(list), false)).catch(() => {});
+if (!/[?&]static/.test(location.search)) connect();  // ?static: one snapshot, no live stream (for screenshot tools)
+else setLive(true, "live");
+
+// ---- backup and restore
+$("bkSave").addEventListener("click", async () => {
+  $("bkNote").textContent = "";
+  try {
+    const r = await fetch("api/backup");
+    if (!r.ok) { $("bkNote").textContent = "Couldn't make the backup: " + ((await r.json()).error || r.status); return; }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = ((r.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/) || [])[1] || "solo45-settings.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    $("bkNote").textContent = "Saved " + a.download + ". Keep it somewhere private.";
+  } catch (e) {
+    $("bkNote").textContent = "Couldn't make the backup: " + e.message;
+  }
+});
+$("bkLoad").addEventListener("click", () => $("bkFile").click());
+$("bkFile").addEventListener("change", async () => {
+  const f = $("bkFile").files[0];
+  $("bkFile").value = "";
+  if (!f) return;
+  let data = null;
+  try { data = JSON.parse(await f.text()); } catch (e) {}
+  if (!data || data.solo45_backup !== 1) { $("bkNote").textContent = "That file isn't a Solo45 settings backup."; return; }
+  const made = data.made ? " (saved " + String(data.made).replace("T", " ").slice(0, 16) + ")" : "";
+  if (!confirm(`Restore the settings from ${f.name}${made}? Your payout address, template policy and the other settings in the file replace the current ones.`)) return;
+  $("bkNote").textContent = "Restoring…";
+  try {
+    const r = await fetch("api/restore", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)});
+    const j = await r.json();
+    if (!r.ok) { $("bkNote").textContent = "Not restored: " + (j.error || r.status); return; }
+    $("bkNote").textContent = (j.restored.length ? "Restored: " + j.restored.join(", ") + "." : "Nothing to restore.")
+      + (j.errors.length ? " Problems: " + j.errors.join("; ") : "");
+    polFilled = false;
+    ntLoad(true);
+  } catch (e) {
+    $("bkNote").textContent = "Not restored: " + e.message;
+  }
+});
+</script>
+<script src="collapse.js"></script>
+</body>
+</html>

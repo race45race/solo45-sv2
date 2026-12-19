@@ -42,32 +42,15 @@ no pool fee. It runs next to the Solo45 app, on its own port, so you can move mi
 - **Built-in status page** (also without Umbrel): hashrate over 24 hours, live shares, each miner's best share ever, each miner's temperature, fan
   and watts (read every 30 s from Bitaxes over AxeOS and from Braiins OS and Canaan Avalon miners over port 4028; read only, no logins), the pool settings (job updates, always pay my address, empty block first, electricity price and power cost a day), each miner's share difficulty (automatic, seconds per share or fixed), a 24-hour chart per miner, the last 30 new blocks (work to V1 and SV2 miners, full template, node's check), block switch times (V1 and
   SV2), the node's block check, settings and backup/restore. `?screenshot` hides the payout address and miner IPs.
-- **Small and fast.** One binary. Load test (tools/load_test.py) with 100 Stratum V1 and 20 Stratum V2 miners on
+- **Small and fast.** One binary for the pool. Load test (tools/load_test.py) with 100 Stratum V1 and 20 Stratum V2 miners on
   mainnet templates for 12 minutes: 7,469 shares, 0.7% of one CPU core, 33-76 MB of memory, a new block's work to
   all 100 V1 miners in 1 ms and to all 20 SV2 channels in 2 ms.
 - **Tested on every release:** GitHub runs the private regtest chain tests (real blocks over V1 and both kinds of
   SV2 channel, a block the node refuses, the stall guard) before a version reaches the app store.
 
-## Screenshots
-
-The Solo45SV2 dashboard, what opens from the Umbrel home screen (screenshot mode: payout address and miner IPs
-hidden). Home: fleet hashrate, odds, best share, power and every miner:
-
-<p align="center"><img src="docs/gallery/4-dashboard-home.png" alt="Solo45SV2 dashboard, Home" width="90%"></p>
-
-[Details](docs/gallery/5-dashboard-details.png): live shares, best share by miner and the journey to beat it, luck,
-tuning report, Avalon controls, block switch times.
-[Settings](docs/gallery/6-dashboard-settings.png): pool settings, share difficulty per miner, the Stratum V2 key and
-pool URL, template policy, phone alerts.
-
-The pool's own built-in status page (for running without Umbrel):
-
-<p align="center"><img src="docs/gallery/1-overview.png" alt="Solo45SV2 status page" width="78%">
-&nbsp;<img src="docs/gallery/3-phone.jpg" alt="Solo45SV2 on a phone" width="19%"></p>
-
-[The whole page](docs/gallery/2-full-page.png): live shares, payout, template policy, stall guard.
-
 ## Install on Umbrel
+
+The dashboard (`dashboard/`, a copy of the Solo45 dashboard) and the pool are two small images of one app.
 
 1. Add the community app store `https://github.com/race45race/solo45` in umbrelOS (App Store → ⋯ → Community App
    Stores) and install **Solo45SV2**. It needs the **Bitcoin Node** app, fully synced.
