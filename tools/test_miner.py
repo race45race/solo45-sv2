@@ -167,7 +167,7 @@ def mine_blocks(port, user, n, height, timeout=20, host="127.0.0.1"):
             pre = header_for(job, en1, en2, ntime, 0, version)[:76]
             nonce = next(x for x in range(1 << 32) if int.from_bytes(sha256d(pre + struct.pack("<I", x)), "little") <= target)
             submit(c, job, en2, ntime, nonce)
-            end = time.time() + 10
+            end = time.time() + 60  # the test node's own wallet can hold its answer up for 10-15 s (slow disk)
             while time.time() < end and height() == h:
                 time.sleep(0.1)
             took += height() > h

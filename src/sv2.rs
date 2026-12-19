@@ -38,7 +38,9 @@ use stratum_apps::stratum_core::channels_sv2::{
         standard::StandardChannel,
     },
 };
-use stratum_apps::stratum_core::common_messages_sv2::{Protocol, SetupConnectionErrorOwned, SetupConnectionSuccess};
+use stratum_apps::stratum_core::common_messages_sv2::{
+    has_work_selection, Protocol, SetupConnectionErrorOwned, SetupConnectionSuccess,
+};
 use stratum_apps::stratum_core::mining_sv2::{
     OpenExtendedMiningChannelSuccessOwned, OpenMiningChannelErrorOwned, OpenStandardMiningChannelSuccessOwned,
     SetNewPrevHashOwned as SetNewPrevHashMp, SetTargetOwned, SubmitSharesErrorOwned, SubmitSharesExtendedOwned,
@@ -53,7 +55,7 @@ use stratum_apps::stratum_core::template_distribution_sv2::{
 };
 use stratum_apps::utils::types::OutboundFrame;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 const SV2_VERSION: u16 = 2;
 const SERVER_TAG: u8 = 0x45; // first extranonce byte on this pool ("45")
@@ -180,9 +182,41 @@ impl Sv2 {
     }
 }
 
+/// Take Stratum V2 miners; while the pool pauses Stratum V2 (Pool::check_sv2_job) the port is really closed, so that
+/// miners (and their checks whether the main pool is back) see it down and stay on their backup pools.
 pub async fn serve(pool: Arc<Pool>, sv2: Arc<Sv2>, listener: TcpListener) {
+    let mut pause = pool.sv2_pause.subscribe();
+    let mut listener = listener;
     loop {
-        match listener.accept().await {
+        let until = *pause.borrow_and_update();
+        if let Some(until) = until {
+            drop(listener);
+            tokio::time::sleep(Duration::from_secs_f64((until - now_f()).clamp(0.0, 86400.0))).await;
+            let mut said = false;
+            listener = loop {
+                match TcpListener::bind(("0.0.0.0", pool.cfg.sv2_port)).await {
+                    Ok(l) => break l,
+                    Err(e) => {
+                        if !said {
+                            log!("WARNING", "opening the Stratum V2 port again: {} (trying on)", e);
+                            said = true;
+                        }
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                }
+            };
+            pool.sv2_pause.send_replace(None);
+            log!(
+                "INFO",
+                "the Stratum V2 port is open again; the node checks its first block at once"
+            );
+            continue;
+        }
+        let accepted = tokio::select! {
+            a = listener.accept() => a,
+            _ = pause.changed() => continue,
+        };
+        match accepted {
             Ok((stream, peer)) => {
                 if !pool.conn_open(peer.ip()) {
                     continue; // same per-address limit as the V1 port
@@ -358,6 +392,8 @@ impl Drop for Conn {
 }
 
 async fn connection(pool: Arc<Pool>, sv2: Arc<Sv2>, stream: TcpStream, peer: SocketAddr) -> Result<()> {
+    let mut pause = pool.sv2_pause.subscribe();
+    pause.mark_changed(); // seen at once if the port closed just now
     stream.set_nodelay(true).ok();
     let noise = NoiseTcpStream::accept(stream, sv2.authority.responder()?, HANDSHAKE_TIMEOUT)
         .await
@@ -383,7 +419,7 @@ async fn connection(pool: Arc<Pool>, sv2: Arc<Sv2>, stream: TcpStream, peer: Soc
         next_channel: 1,
         ctl_tx,
     };
-    let result = c.run(&mut frx, &mut ctl_rx).await;
+    let result = c.run(&mut frx, &mut ctl_rx, &mut pause).await;
     reader.abort();
     if !c.chans.is_empty() {
         let names: Vec<&str> = c.chans.values().map(|ch| ch.name.as_str()).collect();
@@ -392,6 +428,8 @@ async fn connection(pool: Arc<Pool>, sv2: Arc<Sv2>, stream: TcpStream, peer: Soc
     result
 }
 
+/// SetupConnection's flag bit for "I choose the transactions myself".
+const REQUIRES_WORK_SELECTION: u32 = 0b10;
 /// A connection that sends nothing for this long is closed (V1's rule).
 const IDLE_S: u64 = 900;
 /// A connection that opens no mining channel within this long is closed (V1 gives an unauthorized miner 2 minutes).
@@ -414,6 +452,7 @@ impl Conn {
         &mut self,
         frx: &mut mpsc::Receiver<stratum_apps::utils::types::InboundFrame>,
         ctl_rx: &mut mpsc::UnboundedReceiver<(u32, f64)>,
+        pause: &mut watch::Receiver<Option<f64>>,
     ) -> Result<()> {
         // 1. SetupConnection, within 10 s
         let mut f = tokio::time::timeout(Duration::from_secs(10), frx.recv())
@@ -427,14 +466,20 @@ impl Conn {
         let AnyMessageOwned::Common(CommonMessagesOwned::SetupConnection(s)) = msg else {
             return Err(anyhow!("the first message wasn't SetupConnection"));
         };
-        if s.protocol != Protocol::MiningProtocol || s.min_version > SV2_VERSION || s.max_version < SV2_VERSION {
-            let code = if s.protocol != Protocol::MiningProtocol {
-                "unsupported-protocol"
+        // a client that must choose its own transactions (REQUIRES_WORK_SELECTION: job declaration) is told at once that
+        // this pool doesn't offer that, so it can go to its next pool instead of sending jobs nobody answers
+        let work_selection = has_work_selection(s.flags);
+        let wrong_version = s.min_version > SV2_VERSION || s.max_version < SV2_VERSION;
+        if s.protocol != Protocol::MiningProtocol || wrong_version || work_selection {
+            let (code, flags) = if s.protocol != Protocol::MiningProtocol {
+                ("unsupported-protocol", 0)
+            } else if wrong_version {
+                ("protocol-version-mismatch", 0)
             } else {
-                "protocol-version-mismatch"
+                ("unsupported-feature-flags", REQUIRES_WORK_SELECTION)
             };
             let e = SetupConnectionErrorOwned {
-                flags: 0,
+                flags,
                 error_code: code.to_string().try_into().unwrap(),
             };
             let _ = self.send(AnyMessageOwned::Common(e.into())).await;
@@ -486,6 +531,11 @@ impl Conn {
                     }
                 }
                 Some((id, diff)) = ctl_rx.recv() => self.set_difficulty(id, diff).await?,
+                Ok(()) = pause.changed() => {
+                    if pause.borrow_and_update().is_some() {
+                        return Err(anyhow!("closed: the node refuses Stratum V2 blocks; the miner should use its backup pool"));
+                    }
+                }
                 _ = tick.tick() => {
                     // like V1: 15 minutes of silence ends a connection, and one that opens no channel gets 2 minutes
                     if last_rx.elapsed() >= Duration::from_secs(IDLE_S) {
@@ -1248,7 +1298,11 @@ pub async fn test_miner(addr: &str, pubkey: &str, user: &str, shares: u32, pause
         protocol: Protocol::MiningProtocol,
         min_version: 2,
         max_version: 2,
-        flags: 0,
+        // SOLO45_TEST_FLAGS: what it says it needs (2 = choosing its own transactions)
+        flags: std::env::var("SOLO45_TEST_FLAGS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
         endpoint_host: s("")?,
         endpoint_port: 0,
         vendor: s("solo45-test")?,
@@ -1299,6 +1353,13 @@ pub async fn test_miner(addr: &str, pubkey: &str, user: &str, shares: u32, pause
         };
         if let Some(msg) = msg {
             match msg {
+                AnyMessageOwned::Common(CommonMessagesOwned::SetupConnectionError(m)) => {
+                    return Err(anyhow!(
+                        "setup refused: {} flags {:#x}",
+                        m.error_code.as_utf8_or_hex(),
+                        m.flags
+                    ));
+                }
                 AnyMessageOwned::Common(CommonMessagesOwned::SetupConnectionSuccess(m)) => {
                     println!("SetupConnectionSuccess version {} flags {:#x}", m.used_version, m.flags);
                     if no_channel {

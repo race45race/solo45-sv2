@@ -751,8 +751,10 @@ function renderSv2(so) {
   const sv2 = so.sv2;
   $("sv2Card").hidden = !(sv2 && (sv2.port || sv2.error));
   if (!sv2) return;
-  $("sv2Err").style.display = sv2.error ? "" : "none";  // (.alert sets display, so hidden alone would not)
-  $("sv2Err").textContent = sv2.error ? `Stratum V2 is off: ${sv2.error}. Stratum V1 miners aren't affected.` : "";
+  const paused = sv2.paused_until;  // the node refused Stratum V2 blocks twice in a row: the pool closed the port for a while
+  $("sv2Err").style.display = sv2.error || paused ? "" : "none";  // (.alert sets display, so hidden alone would not)
+  $("sv2Err").textContent = sv2.error ? `Stratum V2 is off: ${sv2.error}. Stratum V1 miners aren't affected.`
+    : paused ? `Stratum V2 is closed until ${new Date(paused * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}: your node refused its blocks. Those miners should be on their backup pools; Stratum V1 miners aren't affected.` : "";
   const key = sv2.authority_pubkey || "";
   $("sv2Port").textContent = sv2.port || "-";
   $("sv2Key").textContent = key || "-";

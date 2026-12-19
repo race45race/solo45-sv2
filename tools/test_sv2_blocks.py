@@ -7,8 +7,9 @@ the coinbase itself, like AxeOS), over encrypted Stratum V2. On regtest every sh
   - the node checked a block built from the bytes that miner was sent (and the API says so);
   - a block found while the node is stopped reaches it once it is back; also when the pool is killed while sending it;
   - a block found too late (someone else's came first) still goes to the node: the node judges it, not the pool.
-Then: the node refuses only the Stratum V2 form of a block (the pool must say so, with the V1 check still OK), the node
-refuses a found block (recorded with its reason), and a damaged key file (V1 keeps working, the file is left alone).
+Then: the node refuses only the Stratum V2 form of a block (the pool must say so, with the V1 check still OK, and after
+two in a row close the Stratum V2 port for a while, but not when V1's blocks are refused too), a client that must choose
+its own transactions is turned away at once, the node refuses a found block (recorded with its reason), and a damaged key file (V1 keeps working, the file is left alone).
   python3 tools/test_sv2_blocks.py
 """
 import http.server, json, os, signal, socket, subprocess, sys, threading, time, urllib.error, urllib.request
@@ -23,7 +24,7 @@ NODE_PORT, PROXY_PORT, V1, API, SV2 = 18543, 18556, 3355, 3395, 34265
 LOG = os.path.join(DATA, "pool.log")
 results = []
 started = []  # every pool process, so none is left running
-refuse = {"sv2_check": False, "submit": False}
+refuse = {"sv2_check": False, "all_checks": False, "submit": False}
 
 
 def check(name, ok, detail=""):
@@ -81,6 +82,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         out = None
         if refuse["sv2_check"] and b"Sv2/".hex() in data[:700]:  # only Stratum V2 coinbases carry that tag
             out = "bad-sv2-form-test"
+        if refuse["all_checks"] and data:
+            out = "bad-template-test"
         if refuse["submit"] and req.get("method") == "submitblock":
             out = "bad-block-test"
         if out:
@@ -100,7 +103,15 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.wfile.write(out)
 
 
-def start(addr, rpc_port=NODE_PORT, empty=True):
+def port_open(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), 3).close()
+        return True
+    except OSError:
+        return False
+
+
+def start(addr, rpc_port=NODE_PORT, empty=True, extra=None):
     env = dict(os.environ, SOLO45_STRATUM_PORT=str(V1), SOLO45_API_PORT=str(API), SOLO45_SV2_PORT=str(SV2),
                SOLO45_DATA_DIR=DATA, SOLO45_LOG_FILE=LOG, SOLO45_DEFAULT_ADDRESS=addr, SOLO45_START_DIFF="0.00001",
                SOLO45_MIN_DIFF="0.00001", SOLO45_MINER_READINGS="0", BITCOIN_RPC_URL=f"http://127.0.0.1:{rpc_port}/",
@@ -109,6 +120,7 @@ def start(addr, rpc_port=NODE_PORT, empty=True):
         env.update(SOLO45_TEST_EMPTY_ANY_CHAIN="1", SOLO45_EMPTY_FIRST="true", SOLO45_EMPTY_HOLD_S="2")
     else:
         env.update(SOLO45_EMPTY_FIRST="false")
+    env.update(extra or {})
     n = log().count(": stratum on :")
     p = subprocess.Popen([CORE, "serve"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     p.ready = lambda: log().count(": stratum on :") > n
@@ -246,6 +258,8 @@ def main():
     try:
         check("the pool starts", wait_for(pool.ready, 30))
         key = open(os.path.join(DATA, "sv2-authority.json")).read()
+        check("the settings file is private too", wait_for(
+            lambda: os.stat(os.path.join(DATA, "state.json")).st_mode & 0o777 == 0o600, 90, 1))
         check("the key file is private (0600)", os.stat(os.path.join(DATA, "sv2-authority.json")).st_mode & 0o777 == 0o600)
         for kind in ("standard", "extended"):
             pool = kind_tests(kind, pool, addr, spk)
@@ -258,9 +272,30 @@ def main():
         print("--- the node says no")
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", PROXY_PORT), Proxy)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        refuse["sv2_check"] = True
-        pool = start(addr, PROXY_PORT, empty=False)
+        refuse["all_checks"] = True
+        pool = start(addr, PROXY_PORT, empty=False, extra={"SOLO45_SV2_PAUSE_S": "15", "SOLO45_TEMPLATE_REFRESH_S": "4"})
         wait_for(pool.ready, 30)
+        m = miner("extended", "baddata", 0)
+        n = wait_for(lambda: log().count("STRATUM V2 BLOCK PROPOSAL REJECTED") >= 3, 60)
+        check("when the node refuses V1's blocks too, the Stratum V2 port stays open",
+              n and port_open(SV2) and "closing the Stratum V2" not in log() and m.poll() is None, (n, m.out()[-200:]))
+        m.terminate()
+        refuse["all_checks"] = False
+        wait_for(lambda: api()["pool"]["proposal"]["ok"], 40)
+        m = miner("extended", "workselect", 1, extra={"SOLO45_TEST_FLAGS": "2"})
+        m.wait()
+        check("a client that must choose its own transactions is refused at once, with the reason",
+              "setup refused: unsupported-feature-flags flags 0x2" in m.out(), m.out()[-200:])
+
+        refuse["sv2_check"] = True
+        m = miner("extended", "parked", 0)  # only takes work
+        check("after two refusals in a row the Stratum V2 port closes", wait_for(lambda: "closing the Stratum V2" in log(), 60)
+              and wait_for(lambda: not port_open(SV2), 3))
+        p = api()["pool"]
+        check("... its miner is disconnected, V1 stays open, and the API says until when",
+              wait_for(lambda: m.poll() is not None, 5) and port_open(V1) and 0 < p["sv2"].get("paused_until", 0) - time.time() <= 15
+              and not api()["workers"], (m.poll(), p["sv2"]))
+        check("... then it opens again", wait_for(lambda: port_open(SV2), 30) and "paused_until" not in api()["pool"]["sv2"])
         m = miner("extended", "refusedform", 1)
         m.wait()
         p = wait_for(lambda: api()["pool"]["sv2_proposal"]["ok"] is False and api()["pool"], 15) or api()["pool"]
@@ -269,7 +304,14 @@ def main():
               (p["sv2_proposal"], p["proposal"]))
         check("... and in the log", "STRATUM V2 BLOCK PROPOSAL REJECTED" in log())
         check("... and the block itself was still sent: the node took it", wait_for(lambda: entries(m.hashes()[-1])[-1]["result"] is None, 10))
-        refuse.update(sv2_check=False, submit=True)
+        refuse["sv2_check"] = False
+        time.sleep(1)
+        wait_for(lambda: port_open(SV2), 30)  # that block's follow-up job may have been the 2nd refusal
+        m = miner("extended", "backagain", 0)
+        check("with the fault gone, the node's check passes and the port stays open",
+              wait_for(lambda: api()["pool"]["sv2_proposal"]["ok"], 20) and m.poll() is None and port_open(SV2), m.out()[-200:])
+        m.terminate()
+        refuse["submit"] = True
         h0 = height()
         m = miner("standard", "refusedblock", 1)
         m.wait()

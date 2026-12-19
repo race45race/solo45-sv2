@@ -20,7 +20,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 pub const VERSION_MASK: u32 = 0x1FFF_E000;
 pub const MAX_DIFF: f64 = 1e9;
@@ -55,6 +55,8 @@ pub struct Config {
     pub api_port: u16,
     pub web_port: u16,
     pub sv2_port: u16,
+    /// how long the Stratum V2 port stays closed after the node refused its blocks twice in a row
+    pub sv2_pause_s: f64,
     /// SOLO45_WEB_READERS: addresses or container names (resolved every minute: an app without a fixed IP)
     pub web_readers: Vec<String>,
     pub api_token: String,
@@ -98,6 +100,7 @@ impl Config {
             api_port: env("SOLO45_API_PORT", 3387),
             web_port: env("SOLO45_WEB_PORT", 0), // the status page; 0 = off (the Umbrel app sets 8347)
             sv2_port: env("SOLO45_SV2_PORT", 0), // Stratum V2 (encrypted); 0 = off (the Umbrel app sets 34255)
+            sv2_pause_s: env("SOLO45_SV2_PAUSE_S", 1800.0),
             web_readers: std::env::var("SOLO45_WEB_READERS")
                 .unwrap_or_default()
                 .split(',')
@@ -212,7 +215,16 @@ fn load_state(path: &str) -> (Value, bool) {
 /// the disk, then renamed over the old one.
 fn write_synced(path: &str, body: &str) -> std::io::Result<()> {
     let tmp = format!("{}.tmp", path);
-    let mut f = std::fs::File::create(&tmp)?;
+    let mut f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        // only this app's user: the file holds the payout address, the settings and the miners' names
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?
+    };
     f.write_all(body.as_bytes())?;
     f.sync_all()?;
     drop(f);
@@ -291,10 +303,14 @@ struct Sv2Checks {
     work: (String, bool, bool),
     /// the kinds of channel (extended or not) and payouts the node has passed
     passed: HashSet<(bool, Vec<u8>)>,
+    /// how many times in a row the node refused a form while it passed the V1 block with the same transactions
+    refused: HashMap<(bool, Vec<u8>), u32>,
 }
 
 /// A payout or channel kind the node hasn't passed yet is checked at once, but no more often than this.
 const SV2_NEW_FORM_S: f64 = 10.0;
+/// This many refusals in a row of what only Stratum V2 miners get: their work is worthless, the port closes for a while.
+const SV2_REFUSALS: u32 = 2;
 
 impl Sv2Checks {
     fn due(&mut self, job: &Job, form: &(bool, Vec<u8>), every_s: f64, now: f64) -> bool {
@@ -307,6 +323,33 @@ impl Sv2Checks {
             self.last = now;
         }
         due
+    }
+
+    /// Note the node's answer on a form. `v1_ok`: it passed the V1 block for the same height, so the fault is in what
+    /// only Stratum V2 miners get. True once that was refused SV2_REFUSALS times in a row (the count then starts again).
+    fn verdict(&mut self, form: (bool, Vec<u8>), ok: bool, v1_ok: bool) -> bool {
+        if ok {
+            self.refused.remove(&form);
+            if self.passed.len() >= 1000 {
+                self.passed.clear(); // many miners with their own addresses: they are simply checked again
+            }
+            self.passed.insert(form);
+            return false;
+        }
+        self.passed.remove(&form); // so the next job is checked again soon
+        if !v1_ok {
+            return false; // the transactions themselves are refused: V1's check acts on that
+        }
+        if self.refused.len() >= 1000 {
+            self.refused.clear();
+        }
+        let n = self.refused.entry(form).or_insert(0);
+        *n += 1;
+        if *n < SV2_REFUSALS {
+            return false;
+        }
+        self.refused.clear();
+        true
     }
 }
 
@@ -583,6 +626,8 @@ pub struct Pool {
     /// the Stratum V2 port and authority key, for the API (set at start when SV2 is on)
     pub sv2_info: RwLock<Value>,
     sv2_check: Mutex<Sv2Checks>,
+    /// until when (epoch seconds) the Stratum V2 port is closed because the node keeps refusing its blocks; None = open
+    pub sv2_pause: watch::Sender<Option<f64>>,
     /// the readers' current addresses (SOLO45_WEB_READERS: IPs as given, names looked up every minute)
     pub readers: RwLock<Vec<std::net::Ipv4Addr>>,
     /// the latest hardware readings (temperature, fan, watts) of each connected miner, by IP (devices.rs)
@@ -624,6 +669,7 @@ impl Pool {
             policy: Mutex::new(pstate),
             sv2_info: RwLock::new(Value::Null),
             sv2_check: Mutex::new(Sv2Checks::default()),
+            sv2_pause: watch::channel(None).0,
             readers: RwLock::new(Vec::new()),     // filled by resolve_readers
             devices: RwLock::new(HashMap::new()), // filled by devices::poll_loop
             rpc,
@@ -1404,7 +1450,9 @@ impl Pool {
     /// rolled extranonce as zeros): V1's check can't see a fault in what only SV2 miners get. The first channel to get a
     /// new block's work, its full template or a different filter result is checked, then one as often as V1's routine
     /// check; a payout or kind of channel the node hasn't passed yet within SV2_NEW_FORM_S. It runs after the miner has
-    /// its work. (A template the node refuses is V1's check to act on: it sees the same transactions.)
+    /// its work. A template the node refuses is V1's check to act on: it sees the same transactions. If the node passes that
+    /// one but refuses the Stratum V2 form twice in a row, the Stratum V2 port closes for `sv2_pause_s`, so its miners go
+    /// to their backup pools instead of hashing blocks the node would refuse.
     pub fn check_sv2_job(self: &Arc<Self>, job: &Arc<Job>, coinbase: Vec<u8>, spk: Vec<u8>, extended: bool) {
         let form = (extended, spk);
         let every_s = check_every_s(&self.stats.lock());
@@ -1438,20 +1486,17 @@ impl Pool {
                 return; // a newer block arrived meanwhile; its work gets checked
             }
             let (ok, ms) = (res.is_null(), t0.elapsed().as_millis() as u64);
-            {
+            let v1_ok = {
                 let mut s = me.stats.lock();
                 if let Some(r) = s.recent_for(job.height) {
                     r["sv2_check_ok"] = json!(ok);
                 }
                 s.sv2_proposal =
                     json!({"ok": ok, "result": res, "height": job.height, "at": now_f(), "channel": kind, "ms": ms});
-            }
+                s.proposal["ok"] == json!(true) && s.proposal["height"] == json!(job.height)
+            };
+            let pause = me.sv2_check.lock().verdict(form, ok, v1_ok);
             if ok {
-                let mut c = me.sv2_check.lock();
-                if c.passed.len() >= 1000 {
-                    c.passed.clear(); // many miners with their own addresses: they are simply checked again
-                }
-                c.passed.insert(form);
                 log!(
                     "INFO",
                     "Stratum V2 block check OK for {} (job {}, {} channel, {} txs) in {} ms",
@@ -1470,6 +1515,16 @@ impl Pool {
                     job.id,
                     res
                 );
+            }
+            if pause {
+                log!(
+                    "ERROR",
+                    "the node refused Stratum V2 blocks {} times in a row but passes the V1 ones: closing the Stratum V2 \
+                     port for {} min, so its miners go to their backup pools (Stratum V1 goes on)",
+                    SV2_REFUSALS,
+                    (me.cfg.sv2_pause_s / 60.0).ceil()
+                );
+                me.sv2_pause.send_replace(Some(now_f() + me.cfg.sv2_pause_s));
             }
         });
     }
@@ -2604,7 +2659,10 @@ impl Pool {
             .and_then(|v| v.as_f64())
             .unwrap_or(self.cfg.stall_guard_s);
         let policy_view = self.policy_view();
-        let sv2_info = self.sv2_info.read().clone();
+        let mut sv2_info = self.sv2_info.read().clone();
+        if let (Some(until), true) = (*self.sv2_pause.borrow(), sv2_info.is_object()) {
+            sv2_info["paused_until"] = json!(until);
+        }
         json!({
             "now": now, "uptime": up, "engine": "solo45-sv2", "version": env!("CARGO_PKG_VERSION"),
             "pool": {
@@ -3188,6 +3246,22 @@ mod tests {
             c.due(&job("22", false), &a, 30.0, 1042.1),
             "a new block's work always is"
         );
+    }
+
+    #[test]
+    fn sv2_refused_twice_in_a_row() {
+        let (a, b) = ((true, vec![1u8]), (false, vec![1u8]));
+        let mut c = Sv2Checks::default();
+        assert!(!c.verdict(a.clone(), true, true));
+        assert!(c.passed.contains(&a));
+        assert!(!c.verdict(a.clone(), false, true), "once is not enough");
+        assert!(!c.passed.contains(&a), "but it is checked again soon");
+        assert!(!c.verdict(a.clone(), true, true), "a pass in between");
+        assert!(!c.verdict(a.clone(), false, true), "starts the count again");
+        assert!(!c.verdict(b.clone(), false, true), "each form has its own count");
+        assert!(!c.verdict(a.clone(), false, false), "V1 refused too: not counted");
+        assert!(c.verdict(a.clone(), false, true), "twice in a row");
+        assert!(!c.verdict(a, false, true), "then the count starts again");
     }
 
     #[test]

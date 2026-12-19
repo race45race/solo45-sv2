@@ -38,7 +38,7 @@ HOME = os.path.expanduser("~")
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.environ.get("SOLO45_DASH_DATA") or BASE  # config.json and the saved history
 NODE_DIR = os.environ.get("BITCOIN_DATA_DIR") or HOME + "/umbrel/app-data/bitcoin/data/bitcoin"
-SOLO45 = os.environ.get("SOLO45_API_BASE") or "http://127.0.0.1:3380"
+SOLO45 = os.environ.get("SOLO45_API_BASE") or "http://127.0.0.1:3387"
 CFG_PATH = os.path.join(DATA, "config.json")
 HISTORY_PATH = os.path.join(DATA, "history.json")
 BLOCKS_PATH = os.path.join(DATA, "blocks.json")
@@ -2536,8 +2536,10 @@ def notify_conditions(snap):
                              APP_NAME + "'s test blocks pass again")
     if so.get("up") and (so.get("sv2_proposal") or {}).get("ok") is False:
         out["pool:sv2check"] = ("node", "Your node rejected a Stratum V2 test block",
-                                "Result: %s. Point the Stratum V2 miners at their backup pool, or at the Stratum V1 port, until it's fixed."
-                                % so["sv2_proposal"].get("result"),
+                                "Result: %s. %s" % (so["sv2_proposal"].get("result"),
+                                 "The pool closed its Stratum V2 port for now, so those miners use their backup pools. Stratum V1 goes on."
+                                 if (so.get("sv2") or {}).get("paused_until") else
+                                 "If it happens twice in a row, the pool closes its Stratum V2 port, so those miners go to their backup pools."),
                                 "Stratum V2 test blocks pass again")
     return out
 

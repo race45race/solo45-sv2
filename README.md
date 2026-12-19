@@ -75,7 +75,7 @@ docker run -d --name solo45-sv2 -p 3347:3347 -p 34255:34255 -v $PWD/data:/data \
   -e SOLO45_DATA_DIR=/data -e SOLO45_WEB_PORT=8347 -e SOLO45_SV2_PORT=34255 \
   -e BITCOIN_RPC_URL=http://<node>:8332/ -e BITCOIN_RPC_USER=<user> -e BITCOIN_RPC_PASS=<pass> \
   -e BITCOIN_ZMQ_HASHBLOCK=tcp://<node>:28332 \
-  ghcr.io/race45race/solo45-sv2:v0.1.0
+  ghcr.io/race45race/solo45-sv2:v0.1.1
 ```
 
 For IPC templates, start Bitcoin Core 32+ as `bitcoin-node -ipcbind=unix` (or `bitcoin -m node -ipcbind=unix`), mount
@@ -113,7 +113,7 @@ reverse proxy that checks a login, or an SSH tunnel.
 
 Two HTTP listeners, both JSON.
 
-**The API** (`SOLO45_API_PORT`, default 3386; not published by the Umbrel app) answers only the machine itself, or
+**The API** (`SOLO45_API_PORT`, default 3387; not published by the Umbrel app) answers only the machine itself, or
 a caller that sends the shared secret as `X-Solo45-Token` (`SOLO45_API_TOKEN`). It's compatible with Solo45's pool
 API, so tools written for Solo45 work with Core.
 
@@ -140,8 +140,8 @@ dashboard) may only read `/api/state`, `/api/shares` and `/api/history`, and POS
 Example from the machine Core runs on:
 
 ```sh
-curl -s localhost:3386/api/state | jq '.pool.hashrate_1h, [.workers[].name]'
-curl -s -X POST localhost:3386/api/worker -H 'Content-Type: application/json' -d '{"name":"Bitaxe7","share_seconds":10}'
+curl -s localhost:3387/api/state | jq '.pool.hashrate_1h, [.workers[].name]'
+curl -s -X POST localhost:3387/api/worker -H 'Content-Type: application/json' -d '{"name":"Bitaxe7","share_seconds":10}'
 ```
 
 ## Build

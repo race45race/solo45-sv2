@@ -890,6 +890,9 @@ check("Stratum V2 card: key, pool URL, miners on it, the node's check, and why i
 _snap = {"miners": [], "solo45": {"up": True, "checked": 1, "proposal": {"ok": True}, "sv2_proposal": {"ok": False, "result": "bad-x"}}}
 check("a refused Stratum V2 test block is a phone alert of its own, V1 stays fine",
       "bad-x" in server.notify_conditions(_snap)["pool:sv2check"][2] and "pool:check" not in server.notify_conditions(_snap))
+check("... saying the port closes after a 2nd refusal, and that it is closed once it is",
+      "twice in a row" in server.notify_conditions(_snap)["pool:sv2check"][2] and "closed its Stratum V2 port" in server.notify_conditions(
+          dict(_snap, solo45=dict(_snap["solo45"], sv2={"port": 34255, "paused_until": 1})))["pool:sv2check"][2] and "paused_until" in _ih)
 _app, _extra, _port = server.APP_NAME, server.EXTRA_OWN_PORTS, server.STRATUM_PORT
 server.APP_NAME, server.EXTRA_OWN_PORTS, server.STRATUM_PORT = "Solo45SV2", {"34255"}, "3347"
 check("both of this pool's ports and Stratum V2 pool URLs count as Solo45SV2, the other Solo45 apps by their names",
