@@ -2,7 +2,7 @@
 //! first, the node's block check, payouts, found blocks, statistics and saved state.
 //! Mirrors the Pool class in Solo45's pool.py, with its stall guard and template policy.
 
-use crate::job::{Job, TxCache, EN1_SIZE, EN2_SIZE};
+use crate::job::{Job, TxCache, Wire, EN1_SIZE, EN2_SIZE, WIRE_KEYS};
 use crate::log;
 use crate::policy;
 use crate::rpc::{shellexpand, Rpc};
@@ -17,7 +17,7 @@ use std::future::Future;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -238,6 +238,30 @@ pub struct NewJob {
     /// the miners' earlier work for this block must not be used any more (the node refused that job): Stratum V2
     /// channels then get the new job the way a new block's work goes out, so older jobs go stale at once
     pub flush: bool,
+}
+
+/// The next number of `size` bytes (2 to 8) that isn't in use, now marked as used. Even 2 bytes have 65,536 of them, for
+/// at most MAX_CONNS miners, so there always is one.
+fn free_number(next: &AtomicU64, used: &mut HashSet<u64>, size: usize) -> u64 {
+    loop {
+        let n = next.fetch_add(1, Ordering::Relaxed) & (u64::MAX >> (64 - 8 * size));
+        if used.insert(n) {
+            return n;
+        }
+    }
+}
+
+/// A connected Stratum V1 miner's extranonce1; the number is free again once this is dropped.
+pub struct En1 {
+    pool: Arc<Pool>,
+    pub n: u64,
+    pub bytes: Vec<u8>,
+}
+
+impl Drop for En1 {
+    fn drop(&mut self) {
+        self.pool.en1_used.lock().remove(&self.n);
+    }
 }
 
 /// What a connected miner shows on the API (shared between its connection task and the pool).
@@ -620,7 +644,13 @@ pub struct Pool {
     tip: RwLock<String>,
     tx_cache: Mutex<TxCache>,
     pub job_tx: broadcast::Sender<NewJob>,
-    en1_next: AtomicU32,
+    en1_next: AtomicU64,
+    /// the extranonce1 of every Stratum V1 connection: no two miners may get the same (with 2 bytes the numbers repeat)
+    en1_used: Mutex<HashSet<u64>>,
+    /// the message in blocks, extranonce sizes and version mask for new work (a job keeps the ones it was built with)
+    wire: RwLock<Arc<Wire>>,
+    /// one change of `wire` at a time
+    wire_change: tokio::sync::Mutex<()>,
     job_seq: AtomicU64,
     worker_seq: AtomicU64,
     spk_cache: Mutex<(HashMap<String, Option<Vec<u8>>>, VecDeque<String>)>,
@@ -685,6 +715,14 @@ impl Pool {
             // what they had
             state["settings"]["force_default_address"] = json!(true);
         }
+        let wire = Wire::from_settings(&state["settings"], &cfg.coinbase_tag).unwrap_or_else(|e| {
+            log!(
+                "ERROR",
+                "saved settings: {}; using the default block message, extranonce sizes and version mask",
+                e
+            );
+            Wire::new(&cfg.coinbase_tag)
+        });
         let default = (cfg.default_address.clone(), None);
         let events = state["stall_events"].as_array().cloned().unwrap_or_default();
         let pcfg = policy::load_config(&state["policy"]);
@@ -703,7 +741,10 @@ impl Pool {
             tip: RwLock::new(String::new()),
             tx_cache: Mutex::new(TxCache::new()),
             job_tx,
-            en1_next: AtomicU32::new((seed as u32) & 0x3fff_ffff),
+            en1_next: AtomicU64::new(seed & 0x3fff_ffff),
+            en1_used: Mutex::new(HashSet::new()),
+            wire: RwLock::new(Arc::new(wire)),
+            wire_change: tokio::sync::Mutex::new(()),
             job_seq: AtomicU64::new(seed & 0xffff),
             worker_seq: AtomicU64::new(1),
             spk_cache: Mutex::new((HashMap::new(), VecDeque::new())),
@@ -736,8 +777,24 @@ impl Pool {
 
     // ------------------------------------------------------------------ small accessors
 
-    pub fn next_en1(&self) -> [u8; 4] {
-        self.en1_next.fetch_add(1, Ordering::Relaxed).to_be_bytes()
+    /// An extranonce1 of `size` bytes that no connected miner has (given back when the En1 is dropped).
+    pub fn take_en1(self: &Arc<Self>, size: usize) -> En1 {
+        let n = free_number(&self.en1_next, &mut self.en1_used.lock(), size);
+        En1 {
+            pool: self.clone(),
+            n,
+            bytes: n.to_be_bytes()[8 - size..].to_vec(),
+        }
+    }
+
+    /// The settings new work is built with.
+    pub fn wire(&self) -> Arc<Wire> {
+        self.wire.read().clone()
+    }
+
+    /// The settings for a new Stratum V1 connection: those of the work it is about to get.
+    pub fn conn_wire(&self) -> Arc<Wire> {
+        self.current().map_or_else(|| self.wire(), |j| j.wire.clone())
     }
 
     pub fn next_worker_id(&self) -> u64 {
@@ -1061,7 +1118,7 @@ impl Pool {
                     let mut j = Job::new(
                         &self.next_job_id(),
                         filtered_tpl.as_ref().unwrap_or(&tpl),
-                        self.cfg.coinbase_tag.as_bytes(),
+                        &self.wire(),
                         &mut cache,
                     )?;
                     j.filtered = filtered;
@@ -1200,7 +1257,7 @@ impl Pool {
         };
         let mut j = {
             let mut cache = self.tx_cache.lock();
-            Job::new(&self.next_job_id(), &tpl, self.cfg.coinbase_tag.as_bytes(), &mut cache)?
+            Job::new(&self.next_job_id(), &tpl, &self.wire(), &mut cache)?
         };
         j.empty = true;
         let j = Arc::new(j);
@@ -1396,20 +1453,111 @@ impl Pool {
         }
     }
 
+    /// Ask the node about a complete Stratum V1 block built from this job: null = it would take it.
+    async fn propose(&self, job: &Job, spk: &[u8], timeout_s: u64) -> Result<Value> {
+        let mut coinbase = job.coinb1.clone();
+        coinbase.resize(coinbase.len() + job.wire.en1 + job.wire.en2, 0);
+        coinbase.extend(job.coinb2(spk));
+        let header = job.header(&coinbase, job.version, job.curtime, 0);
+        let data = hex::encode(job.block(&header, &coinbase));
+        self.rpc
+            .call_t(
+                "getblocktemplate",
+                json!([{"mode": "proposal", "data": data}]),
+                timeout_s,
+            )
+            .await
+    }
+
+    /// Use other settings for the work (see Wire): first the node checks a block built with them, then every miner gets
+    /// new work. Miners that were set up with something else are disconnected and come back with the new settings.
+    async fn set_wire(self: &Arc<Self>, new: Wire) -> Result<(), (u16, String)> {
+        let old = self.wire();
+        if *old == new {
+            return Ok(());
+        }
+        let new = Arc::new(new);
+        let mut tries = 0;
+        loop {
+            let Some(cur) = self.current() else {
+                return Err((
+                    503,
+                    "the pool has no work from your node yet; nothing was changed".into(),
+                ));
+            };
+            tries += 1;
+            match self.propose(&cur.rewired("0", &new), &self.proposal_script(), 20).await {
+                Ok(v) if v.is_null() => break,
+                // a new block arrived meanwhile: ask again with the work for the next one
+                Ok(v) if v == json!("inconclusive-not-best-prevblk") && tries < 10 => {
+                    tokio::time::sleep(Duration::from_millis(500)).await
+                }
+                Ok(v) => {
+                    log!(
+                        "ERROR",
+                        "the node refuses a block with {:?}: {}; nothing was changed",
+                        new,
+                        v
+                    );
+                    let e = format!(
+                        "your node refuses a block with this setting ({}); nothing was changed",
+                        v
+                    );
+                    return Err((400, e));
+                }
+                Err(e) => {
+                    let e = format!(
+                        "your node can't check this setting right now ({}); nothing was changed",
+                        e
+                    );
+                    return Err((503, e));
+                }
+            }
+        }
+        let _tpl = self.tpl.lock().await; // no other new work at the same moment
+        *self.wire.write() = new.clone();
+        {
+            let mut c = self.sv2_check.lock(); // the Stratum V2 blocks look different now: the node checks them at once
+            c.passed.clear();
+            c.last = 0.0;
+        }
+        log!(
+            "INFO",
+            "new work from now on: block message \"{}\", extranonce {} + {} bytes, version mask {:08x}{}{}",
+            new.tag,
+            new.en1,
+            new.en2,
+            new.vmask,
+            if old.same_v1(&new) {
+                ""
+            } else {
+                "; Stratum V1 miners reconnect"
+            },
+            if old.same_v2(&new) {
+                ""
+            } else {
+                "; Stratum V2 miners reconnect"
+            }
+        );
+        // (during an empty block's hold the full template follows in seconds, with the new settings)
+        if let Some(cur) = self.current().filter(|c| !c.empty) {
+            let j = Arc::new(cur.rewired(&self.next_job_id(), &new));
+            self.install(&j);
+            let _ = self.job_tx.send(NewJob {
+                job: j.clone(),
+                clean: true,
+                flush: false,
+            });
+            tokio::spawn(self.clone().check_proposal(j));
+        }
+        Ok(())
+    }
+
     /// Have the node validate a complete block built from this job (everything except proof of work).
     async fn check_proposal(self: Arc<Self>, job: Arc<Job>) {
         let spk = self.proposal_script();
         let t0 = Instant::now();
-        let mut coinbase = job.coinb1.clone();
-        coinbase.extend([0u8; EN1_SIZE + EN2_SIZE]);
-        coinbase.extend(job.coinb2(&spk));
-        let header = job.header(&coinbase, job.version, job.curtime, 0);
-        let data = hex::encode(job.block(&header, &coinbase));
-        let res = match self
-            .rpc
-            .call_t("getblocktemplate", json!([{"mode": "proposal", "data": data}]), 60)
-            .await
-        {
+        let res = match self.propose(&job, &spk, 60).await {
             Ok(v) => v,
             Err(e) => json!(format!("rpc error: {}", e)),
         };
@@ -2670,6 +2818,7 @@ impl Pool {
         let s = self.stats.lock();
         let st = self.state.lock();
         let settings = st["settings"].clone();
+        let wire = self.wire();
         let get_f = |k: &str, d: f64| settings.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
         let stall_events: Vec<Value> = {
             let g = self.guard.lock();
@@ -2716,7 +2865,12 @@ impl Pool {
                 "empty_first": settings.get("empty_first").and_then(|v| v.as_bool()).unwrap_or(self.cfg.empty_first),
                 "empty_hold_s": get_f("empty_hold_s", self.cfg.empty_hold_s).clamp(0.0, 40.0),
                 "needs_setup": self.default.read().1.is_none(),
-                "tag": self.cfg.coinbase_tag,
+                "tag": wire.tag,
+                "wire": {"coinbase_tag": wire.tag, "en1_size": wire.en1, "en2_size": wire.en2,
+                         "version_mask": format!("{:08x}", wire.vmask), "sv2_extranonce": crate::sv2::CLIENT_EXTRANONCE,
+                         "max_tag": crate::util::MAX_TAG,
+                         "defaults": {"coinbase_tag": self.cfg.coinbase_tag, "en1_size": EN1_SIZE, "en2_size": EN2_SIZE,
+                                      "version_mask": format!("{:08x}", VERSION_MASK)}},
                 "stratum_port": self.cfg.stratum_port,
                 "sv2": sv2_info,
                 "template_refresh_s": get_f("template_refresh_s", self.cfg.template_refresh_s),
@@ -2821,7 +2975,8 @@ impl Pool {
             "empty_hold_s",
             "electricity_usd_kwh",
         ];
-        if !keys.iter().any(|k| data.get(*k).is_some()) {
+        let wired = WIRE_KEYS.iter().any(|k| data.get(*k).is_some());
+        if !wired && !keys.iter().any(|k| data.get(*k).is_some()) {
             return (400, json!({"error": "nothing to change"}));
         }
         for k in ["force_default_address", "empty_first"] {
@@ -2869,6 +3024,27 @@ impl Pool {
                 }
             }
         }
+        // the block message, extranonce sizes and version mask: checked by the node before anything is saved
+        let _one_at_a_time = if wired {
+            Some(self.wire_change.lock().await)
+        } else {
+            None
+        };
+        if wired {
+            let mut s = self.state.lock()["settings"].clone();
+            for k in WIRE_KEYS {
+                if let Some(v) = data.get(k) {
+                    s[k] = v.clone();
+                }
+            }
+            let new = match Wire::from_settings(&s, &self.cfg.coinbase_tag) {
+                Ok(w) => w,
+                Err(e) => return (400, json!({"error": e})),
+            };
+            if let Err((code, e)) = self.set_wire(new).await {
+                return (code, json!({"error": e}));
+            }
+        }
         let repay = data
             .get("force_default_address")
             .and_then(|v| v.as_bool())
@@ -2881,16 +3057,26 @@ impl Pool {
                     log!("INFO", "setting {} = {}", k, v);
                 }
             }
+            for k in WIRE_KEYS {
+                match (data.get(k), st["settings"].as_object_mut()) {
+                    (Some(Value::Null), Some(s)) => drop(s.remove(k)), // back to the default
+                    (Some(v), Some(s)) => drop(s.insert(k.into(), v.clone())),
+                    _ => {}
+                }
+            }
         }
         if repay {
             self.repay_workers().await;
         }
         let _ = self.save_state();
+        let w = self.wire();
         (
             200,
             json!({"ok": true, "template_refresh_s": self.refresh_s(), "force_default_address": self.force_default(),
                      "empty_first": self.empty_first_on(), "empty_hold_s": self.empty_hold_s(),
-                     "stall_guard_s": self.stall_guard_s(), "electricity_usd_kwh": self.setting("electricity_usd_kwh")}),
+                     "stall_guard_s": self.stall_guard_s(), "electricity_usd_kwh": self.setting("electricity_usd_kwh"),
+                     "coinbase_tag": w.tag, "en1_size": w.en1, "en2_size": w.en2,
+                     "version_mask": format!("{:08x}", w.vmask)}),
         )
     }
 
@@ -3056,6 +3242,16 @@ impl Pool {
             step(
                 "job timing, stall guard, payout switch and empty block first".into(),
                 self.set_settings(&Value::Object(ps)).await,
+            );
+        }
+        let ws: Map<String, Value> = WIRE_KEYS
+            .iter()
+            .filter_map(|k| s.get(*k).map(|v| (k.to_string(), v.clone())))
+            .collect();
+        if !ws.is_empty() {
+            step(
+                "block message, extranonce lengths and version mask".into(),
+                self.set_settings(&Value::Object(ws)).await,
             );
         }
         let mut miners = 0;
@@ -3231,13 +3427,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extranonce1_is_never_given_twice() {
+        let (next, mut used) = (AtomicU64::new(0xffff_fff0), HashSet::new());
+        let long_lived: Vec<u64> = (0..MAX_CONNS).map(|_| free_number(&next, &mut used, 2)).collect();
+        assert_eq!(long_lived.iter().collect::<HashSet<_>>().len(), MAX_CONNS);
+        assert!(long_lived.iter().all(|n| *n <= 0xffff));
+        // others come and go until the numbers have gone round twice: never one that is still in use
+        for _ in 0..140_000 {
+            let n = free_number(&next, &mut used, 2);
+            assert!(!long_lived.contains(&n));
+            used.remove(&n);
+        }
+        assert_eq!(free_number(&AtomicU64::new(u64::MAX), &mut used, 8), u64::MAX);
+        assert_eq!(free_number(&AtomicU64::new(0x1_0203_0405), &mut used, 4), 0x0203_0405);
+    }
+
+    #[test]
     fn sv2_checks_follow_the_work() {
         let tpl = |prev: &str| {
             json!({"height": 900000, "previousblockhash": prev.repeat(32), "version": 0x2000_0000i64, "bits": "1701f0a3",
                    "curtime": 1795970000u64, "mintime": 1795960000u64, "coinbasevalue": 1u64, "transactions": []})
         };
         let job = |prev: &str, empty: bool| {
-            let mut j = Job::new("1", &tpl(prev), b"Solo45", &mut TxCache::new()).unwrap();
+            let mut j = Job::new("1", &tpl(prev), &Arc::new(Wire::new("Solo45")), &mut TxCache::new()).unwrap();
             j.empty = empty;
             j
         };

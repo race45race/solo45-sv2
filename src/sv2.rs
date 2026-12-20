@@ -17,7 +17,7 @@
 //! Extended channels (AxeOS "extended", the reference Translator Proxy in front of SV1 miners) and standard channels
 //! (header-only mining: Braiins OS, AxeOS "standard") are both offered.
 
-use crate::job::Job;
+use crate::job::{Job, Wire};
 use crate::log;
 use crate::pool::{Ctl, NewJob, Payout, Pool, WorkerHandle, WorkerInfo, MAX_DIFF};
 use crate::util::{bip34_push, fmt_diff, hash_diff, hash_meets, now_f, sha256d, sig3};
@@ -60,7 +60,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 const SV2_VERSION: u16 = 2;
 const SERVER_TAG: u8 = 0x45; // first extranonce byte on this pool ("45")
 const MAX_CHANNELS: u32 = 65_536; // 2 bytes of channel index
-const CLIENT_EXTRANONCE: u8 = 16; // the space each channel rolls itself (what the reference pool gives)
+pub const CLIENT_EXTRANONCE: u8 = 16; // the space each channel rolls itself (what the reference pool gives)
 const SHARE_BATCH: usize = 1; // acknowledge every share (small fleets: no reason to batch)
 const CERT_VALIDITY_S: u64 = 365 * 24 * 3600;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -378,6 +378,8 @@ struct Conn {
     agent: String,
     chans: HashMap<u32, Chan>,
     next_channel: u32,
+    /// the block message and version rolling this miner was set up with
+    wire: Arc<Wire>,
     /// difficulty changes from the API (per-miner overrides), tagged with the channel they are for
     ctl_tx: mpsc::UnboundedSender<(u32, f64)>,
 }
@@ -417,6 +419,7 @@ async fn connection(pool: Arc<Pool>, sv2: Arc<Sv2>, stream: TcpStream, peer: Soc
         agent: "sv2".into(),
         chans: HashMap::new(),
         next_channel: 1,
+        wire: pool.wire(),
         ctl_tx,
     };
     let result = c.run(&mut frx, &mut ctl_rx, &mut pause).await;
@@ -430,6 +433,9 @@ async fn connection(pool: Arc<Pool>, sv2: Arc<Sv2>, stream: TcpStream, peer: Soc
 
 /// SetupConnection's flag bit for "I choose the transactions myself".
 const REQUIRES_WORK_SELECTION: u32 = 0b10;
+/// ... for "I must roll version bits", and the answer's flag for "don't roll them" (the owner's version mask is 0).
+const REQUIRES_VERSION_ROLLING: u32 = 0b100;
+const REQUIRES_FIXED_VERSION: u32 = 0b1;
 /// A connection that sends nothing for this long is closed (V1's rule).
 const IDLE_S: u64 = 900;
 /// A connection that opens no mining channel within this long is closed (V1 gives an unauthorized miner 2 minutes).
@@ -469,14 +475,19 @@ impl Conn {
         // a client that must choose its own transactions (REQUIRES_WORK_SELECTION: job declaration) is told at once that
         // this pool doesn't offer that, so it can go to its next pool instead of sending jobs nobody answers
         let work_selection = has_work_selection(s.flags);
+        let fixed_version = self.wire.vmask == 0;
+        let must_roll = fixed_version && s.flags & REQUIRES_VERSION_ROLLING != 0;
         let wrong_version = s.min_version > SV2_VERSION || s.max_version < SV2_VERSION;
-        if s.protocol != Protocol::MiningProtocol || wrong_version || work_selection {
+        if s.protocol != Protocol::MiningProtocol || wrong_version || work_selection || must_roll {
             let (code, flags) = if s.protocol != Protocol::MiningProtocol {
                 ("unsupported-protocol", 0)
             } else if wrong_version {
                 ("protocol-version-mismatch", 0)
             } else {
-                ("unsupported-feature-flags", REQUIRES_WORK_SELECTION)
+                (
+                    "unsupported-feature-flags",
+                    REQUIRES_WORK_SELECTION * work_selection as u32 + REQUIRES_VERSION_ROLLING * must_roll as u32,
+                )
             };
             let e = SetupConnectionErrorOwned {
                 flags,
@@ -493,7 +504,7 @@ impl Conn {
         );
         let ok = SetupConnectionSuccess {
             used_version: SV2_VERSION,
-            flags: 0,
+            flags: REQUIRES_FIXED_VERSION * fixed_version as u32,
         }; // standard and extended channels
         self.send(AnyMessageOwned::Common(ok.into())).await?;
 
@@ -520,6 +531,10 @@ impl Conn {
                         Err(broadcast::error::RecvError::Lagged(_)) => match self.pool.current() { Some(j) => (j, false), None => continue },
                         Err(broadcast::error::RecvError::Closed) => return Ok(()),
                     };
+                    if !self.wire.same_v2(&self.pool.wire()) {
+                        // fixed when a channel opens: the miner gets the new setting when it reconnects
+                        return Err(anyhow!("the block message or version rolling setting was changed"));
+                    }
                     let ids: Vec<u32> = self.chans.keys().copied().collect();
                     let new_block = self.chans.values().any(|c| c.tip != job.prev_hex);
                     for id in &ids {
@@ -703,7 +718,7 @@ impl Conn {
             .clamp(1.0, 300.0);
         let spm = (60.0 / share_s) as f32;
         let fixed_diff = ov["diff"].as_f64();
-        let tag = self.pool.cfg.coinbase_tag.clone();
+        let tag = self.wire.tag.clone();
         let made = if extended {
             ExtendedChannel::new_for_pool(
                 channel_id,
@@ -711,7 +726,7 @@ impl Conn {
                 prefix,
                 max_target,
                 nominal,
-                true,
+                self.wire.vmask != 0,
                 CLIENT_EXTRANONCE as u16,
                 SHARE_BATCH,
                 spm,
@@ -1781,7 +1796,13 @@ mod tests {
         if segwit {
             tpl["default_witness_commitment"] = format!("6a24aa21a9ed{}", "22".repeat(32)).into();
         }
-        let mut j = Job::new(id, &tpl, b"Solo45", &mut crate::job::TxCache::new()).unwrap();
+        let mut j = Job::new(
+            id,
+            &tpl,
+            &Arc::new(Wire::new("Solo45")),
+            &mut crate::job::TxCache::new(),
+        )
+        .unwrap();
         j.branch = vec![[id.as_bytes()[0]; 32], [9u8; 32]]; // as if it had transactions: the merkle path must be used
         j
     }

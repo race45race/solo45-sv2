@@ -2,9 +2,11 @@
 //! share checks in the same order with the same error codes, the same vardiff, remembered difficulties and
 //! per-miner overrides.
 
-use crate::job::{Job, EN2_SIZE};
+use crate::job::{Job, Wire};
 use crate::log;
-use crate::pool::{Ctl, Payout, Pool, WorkerHandle, WorkerInfo, AUTH_WINDOW_S, MAX_AUTHORIZE, MAX_DIFF, VERSION_MASK};
+use crate::pool::{
+    Ctl, En1, Payout, Pool, WorkerHandle, WorkerInfo, AUTH_WINDOW_S, MAX_AUTHORIZE, MAX_DIFF, VERSION_MASK,
+};
 use crate::util::{fmt_diff, g3, hash_diff, hash_meets, now_f, sha256d, sig3};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -45,7 +47,9 @@ struct Worker {
     info: Arc<Mutex<WorkerInfo>>,
     ctl_tx: mpsc::UnboundedSender<Ctl>,
     ip: String,
-    en1: [u8; 4],
+    en1: En1,
+    /// the extranonce sizes and version mask it was set up with: only work built with the same ones fits it
+    wire: Arc<Wire>,
     /// the version-rolling mask agreed in mining.configure (BIP-320's 1fffe000 until then)
     vmask: u32,
     vmask_warned: bool,
@@ -79,12 +83,14 @@ pub async fn serve(pool: Arc<Pool>, stream: TcpStream, peer: SocketAddr) {
     let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel();
     let ip = peer.ip().to_string();
     let now = now_f();
+    let wire = pool.conn_wire();
     let mut wk = Worker {
         id: pool.next_worker_id(),
         info: Arc::new(Mutex::new(WorkerInfo::new(&ip, now))),
         ctl_tx,
-        en1: pool.next_en1(),
-        vmask: VERSION_MASK,
+        en1: pool.take_en1(wire.en1),
+        vmask: wire.vmask,
+        wire,
         vmask_warned: false,
         diff: pool.cfg.start_diff,
         pool: pool.clone(),
@@ -207,6 +213,12 @@ impl Worker {
     }
 
     async fn send_job(&mut self, job: &Arc<Job>, clean: bool) -> std::io::Result<()> {
+        if !self.wire.same_v1(&job.wire) {
+            // the owner changed the extranonce sizes or the version mask: it gets the new ones when it reconnects
+            return Err(std::io::Error::other(
+                "the extranonce or version mask setting was changed",
+            ));
+        }
         let (spk, address) = self.payout();
         let params = job.notify_params(&spk, clean);
         self.job_sent.insert(
@@ -261,9 +273,13 @@ impl Worker {
                     .take(60)
                     .collect();
                 self.info.lock().agent = self.agent.clone();
-                let sid = hex::encode(self.en1);
+                let sid = hex::encode(&self.en1.bytes);
                 Ok((
-                    json!([[["mining.set_difficulty", sid], ["mining.notify", sid]], sid, EN2_SIZE]),
+                    json!([
+                        [["mining.set_difficulty", sid], ["mining.notify", sid]],
+                        sid,
+                        self.wire.en2
+                    ]),
                     After::None,
                 ))
             }
@@ -273,14 +289,14 @@ impl Worker {
                 let mut result = serde_json::Map::new();
                 for ext in exts {
                     let ext = ext.as_str().unwrap_or("").to_string();
-                    if ext == "version-rolling" {
+                    if ext == "version-rolling" && self.wire.vmask != 0 {
                         let asked = opts
                             .get("version-rolling.mask")
                             .and_then(|m| m.as_str())
                             .unwrap_or("ffffffff");
                         let asked = u32::from_str_radix(asked, 16).map_err(|_| bad())?;
                         result.insert("version-rolling".into(), json!(true));
-                        self.vmask = VERSION_MASK & asked;
+                        self.vmask = self.wire.vmask & asked;
                         result.insert("version-rolling.mask".into(), json!(format!("{:08x}", self.vmask)));
                     } else {
                         result.insert(ext, json!(false));
@@ -441,10 +457,10 @@ impl Worker {
         let Some((en2v, ntime, nonce, vbits)) = parsed else {
             return Err(self.reject("malformed", 20, "Malformed share"));
         };
-        if en2v.len() != EN2_SIZE || nonce >= 1 << 32 {
+        if en2v.len() != self.wire.en2 || nonce >= 1 << 32 || !self.wire.same_v1(&job.wire) {
             return Err(self.reject("malformed", 20, "Malformed share"));
         }
-        let en2: [u8; EN2_SIZE] = en2v.try_into().unwrap();
+        let en2 = en2v.iter().fold(0u64, |n, b| n << 8 | *b as u64);
         let nonce = nonce as u32;
         let version = match vbits {
             None => job.version,
@@ -471,7 +487,7 @@ impl Worker {
         if !((job.mintime as f64) <= ntime as f64 && ntime as f64 <= now_f() + 7000.0) {
             return Err(self.reject("ntime", 20, "ntime out of range"));
         }
-        let key = (self.en1, en2, ntime, nonce, version);
+        let key = (self.en1.n, en2, ntime, nonce, version);
         if job.seen.lock().contains(&key) {
             return Err(self.reject("duplicate", 22, "Duplicate share"));
         }
@@ -481,8 +497,8 @@ impl Worker {
             None => self.payout(),
         };
         let mut coinbase = job.coinb1.clone();
-        coinbase.extend_from_slice(&self.en1);
-        coinbase.extend_from_slice(&en2);
+        coinbase.extend_from_slice(&self.en1.bytes);
+        coinbase.extend_from_slice(&en2v);
         coinbase.extend(job.coinb2(&spk));
         let header = job.header(&coinbase, version, ntime, nonce);
         let h = sha256d(&header);

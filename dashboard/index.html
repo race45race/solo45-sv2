@@ -510,6 +510,27 @@ body.privacy .sensitive { filter: blur(6px); }
       <span class="muted" id="emptyHoldNote"></span>
     </div>
     <div class="ai-foot" style="margin:0 0 14px">On: every miner pays the address above, whatever its username says, so nobody else on your network can mine to their own address on your pool. Off: a miner with a Bitcoin address at the start of its username (address.name) pays that address instead, handy for a friend's miner.</div>
+    <div id="wireBox" hidden>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
+      <label for="wTag">Message in your blocks:</label>
+      <input type="text" id="wTag" maxlength="65" autocomplete="off" spellcheck="false" style="width:min(320px,100%)">
+      <span class="muted" id="wTagLen"></span>
+    </div>
+    <div class="ai-foot" style="margin:0 0 10px">The coinbase signature: written into every block you find, for everyone to read, forever. Up to 65 plain characters; don't put anything private in it.</div>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
+      <label for="wEn1">Extranonce1 length:</label> <select id="wEn1"><option value="2">2 bytes</option><option value="3">3 bytes</option><option value="4">4 bytes</option><option value="5">5 bytes</option><option value="6">6 bytes</option><option value="7">7 bytes</option><option value="8">8 bytes</option></select>
+      <label for="wEn2">Extranonce2 length:</label> <select id="wEn2"><option value="2">2 bytes</option><option value="3">3 bytes</option><option value="4">4 bytes</option><option value="5">5 bytes</option><option value="6">6 bytes</option><option value="7">7 bytes</option><option value="8">8 bytes</option></select>
+      <label for="wMask">Version rolling mask:</label>
+      <input type="text" id="wMask" maxlength="10" autocomplete="off" spellcheck="false" style="width:90px">
+    </div>
+    <div class="ai-foot" style="margin:0 0 6px">For Stratum V1 miners. Extranonce1 is the part of the work that makes each miner's different, extranonce2 the part a miner changes itself; some hashrate rental services want certain lengths. The mask says which version bits miners may change (1fffe000 = all that are allowed, 0 = none). None of these change your chance of a block. Stratum V2 sets its own extranonce; from the mask it only follows "0 = none".</div>
+    <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
+      <button class="btn small" id="wSave" type="button">Save</button>
+      <button class="btn small" id="wReset" type="button">Back to defaults</button>
+      <span class="muted" id="wNote" role="status"></span>
+    </div>
+    <div class="ai-foot" style="margin:0 0 14px">Your node checks a block with the new settings before anything changes, and refuses what wouldn't be valid.</div>
+    </div>
     <div class="setting-ctl" style="flex-wrap:wrap;margin-bottom:6px">
       <label for="kwhPrice">Electricity price:</label>
       <input type="text" id="kwhCur" maxlength="3" aria-label="Currency symbol" style="width:44px;text-align:center">
@@ -1385,6 +1406,63 @@ function renderTuneHistory(s) {
 }
 $("tuneHistMore").addEventListener("click", e => { e.preventDefault(); tuneHistAll = !tuneHistAll; tuneHistHtml = ""; if (state) renderTuneHistory(state); });
 
+// the block message, Stratum V1's extranonce lengths and the version mask: what differs from the settings in use
+const wireForm = () => ({coinbase_tag: $("wTag").value.trim(), en1_size: Number($("wEn1").value), en2_size: Number($("wEn2").value),
+                         version_mask: $("wMask").value.trim().toLowerCase().replace(/^0x/, "").padStart(8, "0")});
+function wireChanges(now, want) {
+  const b = {};
+  for (const k of ["coinbase_tag", "en1_size", "en2_size", "version_mask"]) if (want[k] !== now[k]) b[k] = want[k];
+  return b;
+}
+function wireWarning(now, b) {
+  const zero = m => /^0+$/.test(m), mask = b.version_mask;
+  const v1 = "en1_size" in b || "en2_size" in b || mask != null, v2 = "coinbase_tag" in b || (mask != null && zero(mask) !== zero(now.version_mask));
+  const who = v1 && v2 ? "All miners" : v1 ? "Stratum V1 miners" : "Stratum V2 miners";
+  return `${who} will reconnect to get this; that takes a few seconds to a minute, and they may use their backup pool meanwhile.`
+    + (mask == null || mask === "1fffe000" ? "" : zero(mask)
+      ? "\n\nNo version rolling: most modern miners (Bitaxe, Antminer, Avalon) need it. They can lose hashrate or refuse to connect."
+      : "\n\nA smaller version rolling mask can lower the hashrate of modern miners. Watch them after this.")
+    + "\n\nSave it?";
+}
+let wireDirty = false;  // being edited: live updates leave the fields alone
+function fillWire(w) {
+  $("wTag").value = w.coinbase_tag; $("wEn1").value = w.en1_size; $("wEn2").value = w.en2_size; $("wMask").value = w.version_mask;
+  $("wTagLen").textContent = `${w.coinbase_tag.length} of 65`;
+}
+function renderWire(w) {
+  $("wireBox").hidden = !w;
+  if (w && !wireDirty) fillWire(w);
+}
+for (const id of ["wTag", "wEn1", "wEn2", "wMask"]) $(id).addEventListener("input", () => {
+  wireDirty = true;
+  $("wNote").textContent = "Not saved yet.";
+  $("wTagLen").textContent = `${$("wTag").value.trim().length} of 65`;
+});
+$("wReset").addEventListener("click", () => {
+  const w = state && state.solo45 && state.solo45.wire;
+  if (!w) return;
+  fillWire(w.defaults);
+  wireDirty = true;
+  $("wNote").textContent = "These are the defaults. Press Save to use them.";
+});
+$("wSave").addEventListener("click", async () => {
+  const w = state && state.solo45 && state.solo45.wire;
+  if (!w) return;
+  const want = wireForm(), b = wireChanges(w, want);
+  if (!Object.keys(b).length) { wireDirty = false; fillWire(w); $("wNote").textContent = "Nothing changed."; return; }
+  if (!confirm(wireWarning(w, b))) return;
+  for (const k in b) if (b[k] === w.defaults[k]) b[k] = null;  // null = the default
+  $("wSave").disabled = true;
+  $("wNote").textContent = "Your node is checking a block with it…";
+  try {
+    const r = await fetch("/api/solo45/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(b)});
+    const j = await r.json();
+    if (r.ok) { Object.assign(w, {coinbase_tag: j.coinbase_tag, en1_size: j.en1_size, en2_size: j.en2_size, version_mask: j.version_mask}); wireDirty = false; fillWire(w); }
+    $("wNote").textContent = r.ok ? "Saved: your node accepts blocks with it. Miners are getting new work." : `Not saved: ${j.error || r.status}`;
+  } catch (e) { $("wNote").textContent = "Not saved: " + e.message; }
+  $("wSave").disabled = false;
+});
+
 function renderSolo(s) {
   const so = s.solo45 || {};
   $("setupCard").style.display = so.needs_setup ? "" : "none";
@@ -1402,6 +1480,7 @@ function renderSolo(s) {
   if (so.force_default_address != null && !payForceBusy) $("payForce").checked = !!so.force_default_address;
   if (so.empty_first != null && !emptyFirstBusy) $("emptyFirst").checked = !!so.empty_first;
   if (so.empty_hold_s != null && document.activeElement !== $("emptyHold")) $("emptyHold").value = so.empty_hold_s;
+  renderWire(so.wire);
   if (so.template_refresh_s != null && document.activeElement !== $("refreshS")) {
     $("refreshS").value = so.template_refresh_s;
     $("refreshNote").textContent = `now ${so.template_refresh_s} s`;

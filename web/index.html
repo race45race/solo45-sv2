@@ -141,6 +141,20 @@ footer{color:var(--dim);font-size:12px;text-align:center;padding:20px 16px 30px}
     <div id="setmsg"></div>
   </div>
 
+  <h2>Block message and mining work</h2>
+  <div class="card">
+    <form id="wireform" class="settings">
+      <label>Message in your blocks <input id="wTag" type="text" maxlength="65" autocomplete="off" spellcheck="false"></label>
+      <div class="s">The coinbase signature: written into every block you find, for everyone to read. Up to 65 plain characters.</div>
+      <label>Extranonce1 length <span class="unit"><select id="wEn1"><option value="2">2 bytes</option><option value="3">3 bytes</option><option value="4">4 bytes</option><option value="5">5 bytes</option><option value="6">6 bytes</option><option value="7">7 bytes</option><option value="8">8 bytes</option></select></span></label>
+      <label>Extranonce2 length <span class="unit"><select id="wEn2"><option value="2">2 bytes</option><option value="3">3 bytes</option><option value="4">4 bytes</option><option value="5">5 bytes</option><option value="6">6 bytes</option><option value="7">7 bytes</option><option value="8">8 bytes</option></select></span></label>
+      <label>Version rolling mask <span class="unit"><input id="wMask" type="text" maxlength="10" autocomplete="off" spellcheck="false" style="max-width:110px"></span></label>
+      <div class="s">For Stratum V1 miners; none of these change your chance of a block. 1fffe000 = every version bit miners may change, 0 = none (also for Stratum V2). Your node checks a block with the new settings before anything changes.</div>
+      <div><button type="submit">Save</button> <button type="button" id="wReset">Back to defaults</button></div>
+    </form>
+    <div id="wiremsg"></div>
+  </div>
+
   <h2>Share difficulty per miner</h2>
   <div class="card">
     <div class="s">Only changes how often a miner sends shares, never your chance of a block. <b>Automatic</b> aims for one share every
@@ -430,6 +444,38 @@ $("setform").addEventListener("submit", ev => {
        `, empty block first ${j.empty_first ? "on (" + j.empty_hold_s + " s)" : "off"}` +
        (j.electricity_usd_kwh != null ? `, electricity $${j.electricity_usd_kwh}/kWh.` : "."));
 });
+// the block message, Stratum V1's extranonce lengths and the version mask: what differs from the settings in use
+const wireForm = () => ({coinbase_tag: $("wTag").value.trim(), en1_size: Number($("wEn1").value), en2_size: Number($("wEn2").value),
+                         version_mask: $("wMask").value.trim().toLowerCase().replace(/^0x/, "").padStart(8, "0")});
+function wireChanges(now, want) {
+  const b = {};
+  for (const k of ["coinbase_tag", "en1_size", "en2_size", "version_mask"]) if (want[k] !== now[k]) b[k] = want[k];
+  return b;
+}
+function wireWarning(now, b) {
+  const zero = m => /^0+$/.test(m), mask = b.version_mask;
+  const v1 = "en1_size" in b || "en2_size" in b || mask != null, v2 = "coinbase_tag" in b || (mask != null && zero(mask) !== zero(now.version_mask));
+  const who = v1 && v2 ? "All miners" : v1 ? "Stratum V1 miners" : "Stratum V2 miners";
+  return `${who} will reconnect to get this; that takes a few seconds to a minute, and they may use their backup pool meanwhile.`
+    + (mask == null || mask === "1fffe000" ? "" : zero(mask)
+      ? "\n\nNo version rolling: most modern miners (Bitaxe, Antminer, Avalon) need it. They can lose hashrate or refuse to connect."
+      : "\n\nA smaller version rolling mask can lower the hashrate of modern miners. Watch them after this.")
+    + "\n\nSave it?";
+}
+let wireNow = null;
+function fillWire(w) {
+  $("wTag").value = w.coinbase_tag; $("wEn1").value = w.en1_size; $("wEn2").value = w.en2_size; $("wMask").value = w.version_mask;
+}
+$("wReset").addEventListener("click", () => { if (wireNow) fillWire(wireNow.defaults); });
+$("wireform").addEventListener("submit", ev => {
+  ev.preventDefault();
+  if (!wireNow) return;
+  const b = wireChanges(wireNow, wireForm());
+  if (!Object.keys(b).length) { $("wiremsg").textContent = "Nothing changed."; $("wiremsg").className = "dim"; return; }
+  if (!confirm(wireWarning(wireNow, b))) return;
+  for (const k in b) if (b[k] === wireNow.defaults[k]) b[k] = null;  // null = the default
+  post("api/settings", b, "wiremsg", j => `Saved: "${j.coinbase_tag}", extranonce ${j.en1_size} + ${j.en2_size} bytes, version mask ${j.version_mask}.`);
+});
 let formsFilled = false;
 const STATES = [["off", "Off"], ["watch", "Watch"], ["filter", "Filter"]];
 document.querySelectorAll("select[data-rule]").forEach(s => {
@@ -471,6 +517,8 @@ function fillForms(p) {
   $("emptyfirst").checked = !!p.empty_first;
   $("emptyhold").value = p.empty_hold_s ?? 10;
   $("kwh").value = p.electricity_usd_kwh ?? "";
+  wireNow = p.wire || null;
+  if (wireNow) fillWire(wireNow);
   formsFilled = true;
 }
 async function post(path, body, msgId, okText) {

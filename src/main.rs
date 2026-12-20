@@ -153,7 +153,12 @@ async fn node() -> Result<()> {
         .call("getblocktemplate", json!([{"rules": crate::rpc::GBT_RULES}]))
         .await?;
     let t2 = t0.elapsed();
-    let j = job::Job::new("1", &tpl, b"Solo45", &mut job::TxCache::new())?;
+    let j = job::Job::new(
+        "1",
+        &tpl,
+        &std::sync::Arc::new(job::Wire::new("Solo45")),
+        &mut job::TxCache::new(),
+    )?;
     let spk = hex::decode("0014751e76e8199196d454941c45d1b3a323f1433bd6")?; // BIP 173's example address (timing only)
     let cb2 = j.coinb2(&spk);
     let t3 = t0.elapsed();
@@ -218,7 +223,12 @@ fn policy_dump(tpl_path: &str, cfg_path: &str) -> Result<()> {
 fn job_dump(path: &str, tag: &str, spk_hex: &str) -> Result<()> {
     let tpl: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let tag = util::cap_tag(tag); // at most util::MAX_TAG bytes, like the pool's own tag
-    let j = job::Job::new("1", &tpl, tag.as_bytes(), &mut job::TxCache::new())?;
+    let j = job::Job::new(
+        "1",
+        &tpl,
+        &std::sync::Arc::new(job::Wire::new(&tag)),
+        &mut job::TxCache::new(),
+    )?;
     let spk = hex::decode(spk_hex)?;
     let cb2 = j.coinb2(&spk);
     // a fixed test share: en1 = 01020304, en2 = 8 x 0xaa, ntime = curtime, nonce = 0x12345678, version rolled

@@ -75,7 +75,7 @@ docker run -d --name solo45-sv2 -p 3347:3347 -p 34255:34255 -v $PWD/data:/data \
   -e SOLO45_DATA_DIR=/data -e SOLO45_WEB_PORT=8347 -e SOLO45_SV2_PORT=34255 \
   -e BITCOIN_RPC_URL=http://<node>:8332/ -e BITCOIN_RPC_USER=<user> -e BITCOIN_RPC_PASS=<pass> \
   -e BITCOIN_ZMQ_HASHBLOCK=tcp://<node>:28332 \
-  ghcr.io/race45race/solo45-sv2:v0.1.2
+  ghcr.io/race45race/solo45-sv2:v0.1.3
 ```
 
 For IPC templates, start Bitcoin Core 32+ as `bitcoin-node -ipcbind=unix` (or `bitcoin -m node -ipcbind=unix`), mount
@@ -98,7 +98,7 @@ reverse proxy that checks a login, or an SSH tunnel.
 | `SOLO45_DATA_DIR` | . | state.json, blocks_found.jsonl |
 | `SOLO45_LOG_FILE` | stdout | log file, rotated at 20 MB |
 | `BITCOIN_RPC_URL` | http://127.0.0.1:8332/ | IPv6 in brackets, e.g. `http://[::1]:8332/` |
-| `SOLO45_COINBASE_TAG` | Solo45 | text in each block's coinbase (cut to 65 bytes, the most that fits with Stratum V2's extranonce) |
+| `SOLO45_COINBASE_TAG` | Solo45 | text in each block's coinbase, until another is saved on the Settings tab (cut to 65 bytes, the most that fits with Stratum V2's extranonce) |
 | `BITCOIN_RPC_USER` / `_PASS` / `_COOKIE` | | node login (user/pass, or the cookie file) |
 | `BITCOIN_ZMQ_HASHBLOCK` | | e.g. tcp://127.0.0.1:28332; without it Core polls every 100 ms |
 | `SOLO45_DEFAULT_ADDRESS` | | payout address (or set it on the status page) |
@@ -132,7 +132,7 @@ dashboard) may only read `/api/state`, `/api/shares` and `/api/history`, and POS
 | `GET /api/history` | 24 h chart | `{"history": [[time, hashrate TH/s, miners], …]}`; `?worker=NAME`: that miner's `[[time, TH/s], …]` |
 | `GET /api/export` | backup | settings, per-miner overrides, policy, last difficulties |
 | `POST /api/worker` | per-miner difficulty | `{"name": "Bitaxe7", "diff": 2000}`, `{"name": …, "share_seconds": 10}`, or `{"name": …}` for automatic |
-| `POST /api/settings` | pool settings | any of `template_refresh_s` (1-120), `stall_guard_s` (0 or 20-600), `empty_first`, `empty_hold_s` (1-40), `force_default_address`, `electricity_usd_kwh` (0-2, for the power cost) |
+| `POST /api/settings` | pool settings | any of `template_refresh_s` (1-120), `stall_guard_s` (0 or 20-600), `empty_first`, `empty_hold_s` (1-40), `force_default_address`, `coinbase_tag` (1-65 plain characters), `en1_size` and `en2_size` (2-8 bytes, Stratum V1), `version_mask` (hex inside 1fffe000, or 0; null = the default for these four), `electricity_usd_kwh` (0-2, for the power cost) |
 | `POST /api/payout` | payout address | `{"address": "bc1…"}`; your node checks it first |
 | `POST /api/policy` | template policy | `{"mode": "off"\|"watch"\|"filter", "rules": {…}}` (see the page's Save policy) |
 | `POST /api/restore` | load a backup | the `/api/export` JSON (or a Solo45 dashboard backup) |

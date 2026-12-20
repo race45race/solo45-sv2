@@ -57,6 +57,8 @@ jobs:
         run: |
           bash tools/regtest.sh start
           python3 tools/test_sv2_blocks.py
+      - name: Block message, extranonce lengths and version rolling mask (V1 and both Stratum V2 channel kinds)
+        run: python3 tools/test_wire.py
       - name: Stratum V2 extended channels through the Translator Proxy
         run: |
           bash tools/sv2_regtest.sh start
@@ -75,6 +77,6 @@ jobs:
           for f in ~/solo45-test/core-regtest/pool.log ~/solo45-test/core-reject/pool.log ~/solo45-test/core-stallguard/pool.log \
                    ~/solo45-test/core-hardening/pool.log ~/solo45-test/core-ipc/pool.log \
                    ~/solo45-test/core-resume-checks/pool.log \
-                   ~/solo45-test/sv2-blocks/pool.log ~/solo45-test/core-sv2/pool.log ~/solo45-test/core-sv2/tproxy.log; do
+                   ~/solo45-test/sv2-blocks/pool.log ~/solo45-test/core-wire/pool.log ~/solo45-test/core-sv2/pool.log ~/solo45-test/core-sv2/tproxy.log; do
             echo "== $f"; tail -n 40 "$f" 2>/dev/null || true
           done

@@ -898,6 +898,8 @@ server.APP_NAME, server.EXTRA_OWN_PORTS, server.STRATUM_PORT = "Solo45SV2", {"34
 check("both of this pool's ports and Stratum V2 pool URLs count as Solo45SV2, the other Solo45 apps by their names",
       server.pool_name("stratum2+tcp://192.168.1.5", "34255/9c5ub6ffW9SohYWckKYdi4s4X2RqJjoxyCggv3rLbRnARi2JNP9") == "Solo45SV2"
       and [server.pool_name("192.168.1.5", p) for p in ("3347", "3346", "3333")] == ["Solo45SV2", "Solo45 Core", "Solo45"])
+check("the block message, extranonce and version mask settings: their fields, the limits, and back to defaults",
+      all(x in _ih for x in ('id="wTag" maxlength="65"', 'id="wEn1"', 'id="wEn2"', 'id="wMask"', 'id="wReset"', "function wireWarning(", "wireDirty")))
 check("the page shows this app's name", server.named_page(b'Solo45 a .Solo45 "__OWN_POOL__"') == b'Solo45SV2 a .Solo45 "Solo45SV2"')
 server.APP_NAME, server.EXTRA_OWN_PORTS, server.STRATUM_PORT = _app, _extra, _port
 print("%d/%d passed" % (sum(results), len(results)))
