@@ -50,6 +50,7 @@ TEMPS_PATH = os.path.join(DATA, "temps.json")
 VOLT_PATH = os.path.join(DATA, "volt_floors.json")  # each Bitaxe's known lowest safe core voltage
 TUNING_PATH = os.path.join(DATA, "tuning_history.json")  # each Bitaxe's speed/voltage changes, before and after
 EVER_PATH = os.path.join(DATA, "best_ever.json")  # each miner's highest best share seen (survives miner restarts)
+EVER_ADD_PATH = os.path.join(DATA, "best_ever_add.json")  # records from another Solo45 app, added once at start: {name: best}
 ROUND_PATH = os.path.join(DATA, "best_round.json")  # each miner's best share since the owner last pressed Refresh
 NTFY_TOKEN_PATH = os.path.join(DATA, "ntfy_token")  # only for a password-protected ntfy server
 WEEK_PATH = os.path.join(DATA, "week.json")  # this week's numbers for the Sunday report
@@ -1802,6 +1803,23 @@ def merged_daily():
     return out
 
 
+def add_records(ever):
+    """Records the owner brings along from another Solo45 app (best_ever_add.json in the data folder, {name: best}): only
+    higher ones count, and a miner is the same one however its name is capitalized. The file is renamed when it's done."""
+    add = load_json(EVER_ADD_PATH, {})
+    if not isinstance(add, dict) or not add:
+        return 0
+    names, n = {k.lower(): k for k in ever}, 0
+    for name, v in add.items():
+        name = names.setdefault(name.lower(), name[:64])
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1e18 and v > (ever.get(name) or 0):
+            ever[name], n = v, n + 1
+    save_json(EVER_PATH, ever)
+    os.replace(EVER_ADD_PATH, EVER_ADD_PATH + ".done")
+    print("%d all-time best shares added from best_ever_add.json" % n, flush=True)
+    return n
+
+
 def track_ever():
     """Keep each miner's all-time best (lock held): the highest of what the miner reports and every best of
     the day seen here. Braiins and Avalon miners reset their own "Best Share" when they restart, so their
@@ -3185,6 +3203,10 @@ def main():
         for name, v in ((h.get("miners") if isinstance(h, dict) else None) or {}).items():
             if isinstance(v, (int, float)) and v > (S["ever"].get(name) or 0):
                 S["ever"][name] = v
+    try:
+        add_records(S["ever"])
+    except OSError as e:
+        print("best_ever_add.json: %s" % e, flush=True)
     S["work"] = load_json(WORK_PATH, {})
     S["week"] = load_json(WEEK_PATH, {})
     if not isinstance(S["week"], dict) or not isinstance(S["week"].get("miners", {}), dict):

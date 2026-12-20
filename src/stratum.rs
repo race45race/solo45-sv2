@@ -462,8 +462,8 @@ impl Worker {
         }
         let en2 = en2v.iter().fold(0u64, |n, b| n << 8 | *b as u64);
         let nonce = nonce as u32;
-        let version = match vbits {
-            None => job.version,
+        let versions = match vbits {
+            None => [job.version; 2],
             Some(v) if v & !(VERSION_MASK as u64) != 0 => {
                 return Err(self.reject("bad-version", 20, "Invalid version bits"))
             }
@@ -481,15 +481,11 @@ impl Worker {
                         self.vmask
                     );
                 }
-                (job.version & !VERSION_MASK) | v as u32
+                rolled_versions(job.version, self.vmask, v as u32)
             }
         };
         if !((job.mintime as f64) <= ntime as f64 && ntime as f64 <= now_f() + 7000.0) {
             return Err(self.reject("ntime", 20, "ntime out of range"));
-        }
-        let key = (self.en1.n, en2, ntime, nonce, version);
-        if job.seen.lock().contains(&key) {
-            return Err(self.reject("duplicate", 22, "Duplicate share"));
         }
         // the payout this job went out with (see Sent), not the miner's current one
         let (spk, address) = match self.job_sent.get(&job.id) {
@@ -500,8 +496,19 @@ impl Worker {
         coinbase.extend_from_slice(&self.en1.bytes);
         coinbase.extend_from_slice(&en2v);
         coinbase.extend(job.coinb2(&spk));
-        let header = job.header(&coinbase, version, ntime, nonce);
-        let h = sha256d(&header);
+        let required = self.job_sent.get(&job.id).map_or(self.diff, |s| s.diff).min(self.diff);
+        let mut version = versions[0];
+        let mut header = job.header(&coinbase, version, ntime, nonce);
+        let mut h = sha256d(&header);
+        if versions[1] != version && hash_diff(&h) < required * (1.0 - 1e-9) && !hash_meets(&h, &job.target) {
+            version = versions[1];
+            header = job.header(&coinbase, version, ntime, nonce);
+            h = sha256d(&header);
+        }
+        let key = (self.en1.n, en2, ntime, nonce, version);
+        if job.seen.lock().contains(&key) {
+            return Err(self.reject("duplicate", 22, "Duplicate share"));
+        }
         let share_diff = hash_diff(&h);
         let is_block = hash_meets(&h, &job.target);
         if is_block {
@@ -517,7 +524,6 @@ impl Worker {
                 share_diff,
             ));
         }
-        let required = self.job_sent.get(&job.id).map_or(self.diff, |s| s.diff).min(self.diff);
         if !is_block && share_diff < required * (1.0 - 1e-9) {
             // (a block is always credited: on a test chain the network target can be easier than the share target)
             return Err(self.reject("low-diff", 23, "Low difficulty share"));
@@ -601,5 +607,31 @@ impl Worker {
         self.diff = ideal;
         self.info.lock().diff = ideal;
         Some(ideal)
+    }
+}
+
+/// The block version a miner hashed when it sends these version bits: as BIP 310 has it, only the bits of its own mask
+/// change and the rest of the job's version stays (the node may signal a soft fork in bits outside a narrower mask). The
+/// second one is for a miner that clears all of BIP 320's bits whatever mask it was given; with that full mask the two are
+/// the same.
+fn rolled_versions(version: u32, vmask: u32, bits: u32) -> [u32; 2] {
+    [(version & !vmask) | bits, (version & !VERSION_MASK) | bits]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_a_miner_hashed() {
+        // nothing signalled: the same for every mask
+        for mask in [VERSION_MASK, 0x6000, 0] {
+            assert_eq!(rolled_versions(0x2000_0000, mask, 0x6000), [0x2000_6000; 2]);
+        }
+        // the node signals in bit 28: kept outside a narrower mask, the miner's to change with the full one
+        assert_eq!(rolled_versions(0x3000_0000, VERSION_MASK, 0x6000), [0x2000_6000; 2]);
+        assert_eq!(rolled_versions(0x3000_0000, 0x6000, 0x4000), [0x3000_4000, 0x2000_4000]);
+        assert_eq!(rolled_versions(0x3000_2000, 0x6000, 0x4000), [0x3000_4000, 0x2000_4000]);
+        assert_eq!(rolled_versions(0x3000_2000, 0, 0), [0x3000_2000, 0x2000_0000]);
     }
 }

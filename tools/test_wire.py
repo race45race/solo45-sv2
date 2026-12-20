@@ -5,7 +5,8 @@
 For each setting: miners on Stratum V1 and on both kinds of Stratum V2 channel find blocks the node accepts, with the
 message and the extranonce where they belong. Who is disconnected by a change and who isn't, work sent out before a
 change still counts, bad values and a node that refuses or can't answer change nothing, a change during an empty block's
-hold, a restart, backup/restore, and no two miners with the same extranonce1.
+hold, a restart, backup/restore, and no two miners with the same extranonce1. All of it twice: with a plain block version
+and while the node signals soft forks in bits a miner may otherwise roll (a miner keeps the ones outside its own mask).
   python3 tools/test_wire.py
 """
 import http.server, json, os, socket, sys, threading, time, urllib.error, urllib.request
@@ -62,20 +63,29 @@ class V1:
         self.job = self.c.job
         return self.job
 
-    def block(self, job=None, en2=None, bits=0):
-        """Mine a block on this job: (the pool's reply, block hash, extranonce2)."""
+    def block(self, job=None, en2=None, bits=0, clear=None):
+        """Mine a block on this job: (the pool's reply, block hash, extranonce2). As BIP 310 has it, the miner changes only
+        the bits of the mask it was given (clear = other bits to clear first) and otherwise keeps the job's version."""
         job = job or self.job
         en2 = en2 or os.urandom(self.en2_size)
         n = int(job[6], 16)
-        target = min((n & 0xFFFFFF) << (8 * ((n >> 24) - 3)), int(tm.DIFF1 / self.c.diff))
-        version, ntime = (int(job[5], 16) & ~0x1FFFE000) | bits, int(job[7], 16)
+        network = (n & 0xFFFFFF) << (8 * ((n >> 24) - 3))
+        target = min(network, int(tm.DIFF1 / self.c.diff))
+        mask = int(self.conf.get("version-rolling.mask", "0"), 16) if clear is None else clear
+        version, ntime = (int(job[5], 16) & ~mask) | bits, int(job[7], 16)
+        self.version = version
         pre = tm.header_for(job, self.en1, en2, ntime, 0, version)[:76]
-        nonce = next(x for x in range(1 << 32) if int.from_bytes(tm.sha256d(pre + x.to_bytes(4, "little")), "little") <= target)
+        def low(pre, x, target):
+            return int.from_bytes(tm.sha256d(pre + x.to_bytes(4, "little")), "little") <= target
+        # every second hash is a block here: with clear, take one that is only a block with the bits this miner cleared
+        kept = int(job[5], 16) & ~int(self.conf.get("version-rolling.mask", "0"), 16) | bits
+        other = tm.header_for(job, self.en1, en2, ntime, 0, kept)[:76] if clear is not None and kept != version else None
+        nonce = next(x for x in range(1 << 32) if low(pre, x, target) and not (other and low(other, x, max(network, target))))
         r = tm.submit(self.c, job, en2, ntime, nonce, bits if self.conf.get("version-rolling") else None)
         return r, tm.sha256d(pre + nonce.to_bytes(4, "little"))[::-1].hex(), en2
 
 
-def wrong(h, spk, tag, tail=None, version_bits=None):
+def wrong(h, spk, tag, tail=None, version=None):
     """None if block h is in the chain, pays spk and carries the message (and extranonce `tail`); else what is wrong."""
     if not wait_for(lambda: b.cli("getblockheader", h), 15):
         return "the node doesn't have it"
@@ -89,8 +99,8 @@ def wrong(h, spk, tag, tail=None, version_bits=None):
         return f"script of {len(script)} bytes"
     if tail is not None and not script.endswith(bytes([len(tail)]) + tail):
         return f"extranonce {tail.hex()} not at the end of {script.hex()}"
-    if version_bits is not None and blk["version"] & 0x1FFFE000 != version_bits:
-        return f"version {blk['version']:x}"
+    if version is not None and blk["version"] != version:
+        return f"version {blk['version']:x}, not {version:x}"
     return None
 
 
@@ -102,7 +112,7 @@ def v1_block(name, spk, tag, sizes, bits=0, mask="ffffffff"):
         return f"sizes {len(m.en1)} + {m.en2_size}"
     r, h, en2 = m.block(bits=bits)
     m.c.s.close()
-    return f"share refused: {r}" if r["result"] is not True else wrong(h, spk, tag, m.en1 + en2, bits)
+    return f"share refused: {r}" if r["result"] is not True else wrong(h, spk, tag, m.en1 + en2, m.version)
 
 
 def v2_block(kind, name, spk, tag, extra=None):
@@ -112,7 +122,8 @@ def v2_block(kind, name, spk, tag, extra=None):
     return wrong(m.hashes()[-1], spk, tag) if m.hashes() else m.out()[-300:]
 
 
-def main():
+def run(signal):
+    b.signal_bits[0] = signal
     os.makedirs(b.DATA, exist_ok=True)
     for f in os.listdir(b.DATA):
         if not f.endswith(".old"):
@@ -121,14 +132,15 @@ def main():
     spk = json.loads(b.cli("getaddressinfo", addr))["scriptPubKey"]
     for _ in range(4):
         b.cli("-rpcwallet=core-test", "sendtoaddress", addr, "0.01")
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", b.PROXY_PORT), b.Proxy)
-    srv.handle_error = lambda *a: None  # the node is stopped on purpose below: the pool just sees a closed connection
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
     pool = b.start(addr, b.PROXY_PORT)
     try:
         check("the pool starts", wait_for(pool.ready, 30))
         check("a new install has the defaults, and the API says what they are",
               wire() == DEFAULTS and b.api()["pool"]["wire"]["defaults"] == DEFAULTS, b.api()["pool"]["wire"])
+        full_job()
+        m = V1("signals")
+        check(f"the job's version carries the node's signals ({signal:08x})", int(m.job[5], 16) & 0x1FFFE000 == signal, m.job[5])
+        m.c.s.close()
         check("a block with the defaults on Stratum V1", (w := v1_block("default", spk, "Solo45", (4, 8), 0x2000)) is None, w)
         for kind in ("standard", "extended"):
             check(f"... and on a Stratum V2 {kind} channel", (w := v2_block(kind, f"default{kind}", spk, "Solo45")) is None, w)
@@ -196,11 +208,12 @@ def main():
         m = V1("narrow")
         check("a Stratum V1 miner may roll only those bits", m.conf == {"version-rolling": True, "version-rolling.mask": "00006000"}, m.conf)
         r, h, en2 = m.block(bits=0x6000)
-        check("a block with them rolled", r["result"] is True and (w := wrong(h, spk, "Solo45", m.en1 + en2, 0x6000)) is None, r)
-        m.next_job(height() - (height() == tm.job_height(m.job) - 1))
-        r, h, en2 = m.block(bits=0x8000)
-        check("a block with other bits than it was given is still never refused", r["result"] is True and (
-            w := wrong(h, spk, "Solo45", m.en1 + en2, 0x8000)) is None, r)
+        check("a block with them rolled", r["result"] is True and (w := wrong(h, spk, "Solo45", m.en1 + en2, m.version)) is None, r)
+        for what, clear in (("the rest of the job's version", None), ("all of BIP 320's bits cleared first", 0x1FFFE000)):
+            m.next_job(height() - (height() == tm.job_height(m.job) - 1))
+            r, h, en2 = m.block(bits=0x8000, clear=clear)
+            check(f"a block with other bits than it was given is still never refused ({what})", r["result"] is True and (
+                w := wrong(h, spk, "Solo45", m.en1 + en2, m.version)) is None, r)
         for kind in ("standard", "extended"):
             check(f"a block on a Stratum V2 {kind} channel", (w := v2_block(kind, f"narrow{kind}", spk, "Solo45")) is None, w)
         full_job()
@@ -272,6 +285,15 @@ def main():
                 p.wait(30)
         if b.cli("getblockcount") is None:
             b.node_start()
+
+
+def main():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", b.PROXY_PORT), b.Proxy)
+    srv.handle_error = lambda *a: None  # the node is stopped on purpose below: the pool just sees a closed connection
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    for signal in (0, 0x10812000):  # bits 28 (regtest's testdummy), 23, 16 and 13
+        print(f"\n=== the node signals {signal:08x} in its block version")
+        run(signal)
     print(f"\n{sum(b.results)}/{len(b.results)} checks passed")
     return 0 if all(b.results) else 1
 

@@ -25,6 +25,7 @@ LOG = os.path.join(DATA, "pool.log")
 results = []
 started = []  # every pool process, so none is left running
 refuse = {"sv2_check": False, "all_checks": False, "submit": False}
+signal_bits = [None]  # version bits 13-28 (BIP 320's) of every template, as if soft forks were being signalled; None = the node's
 
 
 def check(name, ok, detail=""):
@@ -96,6 +97,11 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                     status, out = resp.status, resp.read()
             except urllib.error.HTTPError as e:
                 status, out = e.code, e.read()
+            if signal_bits[0] is not None and req.get("method") == "getblocktemplate" and not data:
+                d = json.loads(out)
+                if isinstance(d.get("result"), dict) and "version" in d["result"]:
+                    d["result"]["version"] = d["result"]["version"] & ~0x1FFFE000 | signal_bits[0]
+                    out = json.dumps(d).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))

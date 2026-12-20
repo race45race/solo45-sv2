@@ -902,5 +902,17 @@ check("the block message, extranonce and version mask settings: their fields, th
       all(x in _ih for x in ('id="wTag" maxlength="65"', 'id="wEn1"', 'id="wEn2"', 'id="wMask"', 'id="wReset"', "function wireWarning(", "wireDirty")))
 check("the page shows this app's name", server.named_page(b'Solo45 a .Solo45 "__OWN_POOL__"') == b'Solo45SV2 a .Solo45 "Solo45SV2"')
 server.APP_NAME, server.EXTRA_OWN_PORTS, server.STRATUM_PORT = _app, _extra, _port
+# all-time records brought along from another Solo45 app
+_ep, _ap = server.EVER_PATH, server.EVER_ADD_PATH
+_d = tempfile.mkdtemp()
+server.EVER_PATH, server.EVER_ADD_PATH = os.path.join(_d, "e.json"), os.path.join(_d, "add.json")
+_ever = {"S19Kpro": 28e9, "Bitaxe4": 28.9e9}
+_none = server.add_records(_ever)
+server.save_json(server.EVER_ADD_PATH, {"S19KPro": 130.7e9, "Bitaxe4": 1e9, "T21": 79e9, "bad": "x", "worse": True})
+_n, _again = server.add_records(_ever), server.add_records(_ever)
+check("records from another Solo45 app: higher ones only, names whatever their capitals, added once and saved",
+      (_none, _n, _again) == (0, 2, 0) and _ever == {"S19Kpro": 130.7e9, "Bitaxe4": 28.9e9, "T21": 79e9}
+      and server.load_json(server.EVER_PATH, None) == _ever and os.listdir(_d).count("add.json.done") == 1, str(_ever))
+server.EVER_PATH, server.EVER_ADD_PATH = _ep, _ap
 print("%d/%d passed" % (sum(results), len(results)))
 sys.exit(0 if all(results) else 1)
