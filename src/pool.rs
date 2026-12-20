@@ -14,7 +14,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -569,6 +569,29 @@ fn prev_of(t: &Value) -> String {
     t["previousblockhash"].as_str().unwrap_or("").to_string()
 }
 
+/// Append `entry` to a file of JSON lines as one whole line: two blocks found at the same moment can't mix their
+/// entries, and a line cut short by a power loss doesn't swallow the next one.
+fn append_entry(lock: &Mutex<()>, path: &str, entry: &Value) -> std::io::Result<std::fs::File> {
+    let mut line = entry.to_string();
+    line.push('\n');
+    let _one = lock.lock();
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
+    if f.seek(SeekFrom::End(0))? > 0 {
+        let mut last = [0u8; 1];
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            line.insert(0, '\n');
+        }
+    }
+    f.write_all(line.as_bytes())?;
+    Ok(f)
+}
+
 /// A coinbase-only template for the block on top of `hdr` (a getblockheader reply), built without asking the node
 /// for a template. None when the next block starts a new difficulty period (its bits can't be copied) or ends one:
 /// BIP-54 wants a period's last block no earlier than the period's first block, which a header alone can't tell
@@ -609,6 +632,8 @@ pub struct Pool {
     state_path: String,
     /// one save at a time (they share a temporary file); holds when state.json.bak was last written
     save: Mutex<Option<Instant>>,
+    /// one entry at a time goes into blocks_found.jsonl
+    found: Mutex<()>,
     pub submitting: AtomicUsize,
     tpl: tokio::sync::Mutex<TplState>,
     chain: RwLock<Option<String>>,
@@ -694,6 +719,7 @@ impl Pool {
             state: Mutex::new(state),
             state_path,
             save: Mutex::new(None),
+            found: Mutex::new(()),
             submitting: AtomicUsize::new(0),
             tpl: tokio::sync::Mutex::new(TplState::default()),
             chain: RwLock::new(None),
@@ -1535,17 +1561,12 @@ impl Pool {
     /// returned file is synced by the caller (in the background, so the block never waits for the disk).
     fn save_found(&self, entry: &Value, sync: bool) -> Option<std::fs::File> {
         let path = format!("{}/blocks_found.jsonl", self.cfg.data_dir);
-        let r = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut f| {
-                writeln!(f, "{}", entry)?;
-                if sync {
-                    f.sync_all()?;
-                }
-                Ok(f)
-            });
+        let r = append_entry(&self.found, &path, entry).and_then(|f| {
+            if sync {
+                f.sync_all()?; // after the lock: another block's entry never waits for the disk
+            }
+            Ok(f)
+        });
         match r {
             Ok(f) => Some(f),
             Err(e) => {
@@ -3308,6 +3329,35 @@ mod tests {
                 h + 1
             );
         }
+    }
+
+    #[test]
+    fn found_blocks_saved_at_the_same_moment() {
+        let path = std::env::temp_dir().join(format!(
+            "s45-found-test-{}-{}.jsonl",
+            std::process::id(),
+            (now_f() * 1e6) as u64
+        ));
+        let p = path.to_string_lossy().into_owned();
+        std::fs::write(&p, r#"{"hash":"cut sho"#).unwrap(); // the rest was lost in a power cut
+        let (lock, start) = (Mutex::new(()), std::sync::Barrier::new(4));
+        std::thread::scope(|s| {
+            for k in 0..4 {
+                let (p, lock, start) = (&p, &lock, &start);
+                s.spawn(move || {
+                    let e = json!({"hash": k, "result": "sending", "hex": "ab".repeat(200_000)});
+                    start.wait();
+                    for _ in 0..10 {
+                        append_entry(lock, p, &e).unwrap();
+                    }
+                });
+            }
+        });
+        let text = std::fs::read_to_string(&p).unwrap();
+        let good = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+        assert_eq!(good.filter(|v| v["hex"].as_str().unwrap().len() == 400_000).count(), 40);
+        assert_eq!(text.lines().count(), 41);
+        std::fs::remove_file(&p).unwrap();
     }
 
     #[test]

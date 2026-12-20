@@ -273,7 +273,17 @@ async fn route<R: AsyncRead + Unpin>(
     let (p, query) = path.split_once('?').unwrap_or((path, ""));
     match (method, p) {
         ("POST", "/api/worker" | "/api/settings" | "/api/payout" | "/api/policy" | "/api/restore") => {
-            let mut body = vec![0u8; length.min(if p == "/api/restore" { 200_000 } else { 4096 })];
+            if length > if p == "/api/restore" { 200_000 } else { 4096 } {
+                // read what was sent (the request is capped at 300,000 bytes), so the client gets the answer
+                let mut rest = r.take(length as u64);
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio::io::copy(&mut rest, &mut tokio::io::sink()),
+                )
+                .await;
+                return (413, json!({"error": "request too large"}));
+            }
+            let mut body = vec![0u8; length];
             match tokio::time::timeout(Duration::from_secs(5), r.read_exact(&mut body)).await {
                 Ok(Ok(_)) => {}
                 _ => return (400, json!({"error": "bad request"})),
@@ -320,6 +330,7 @@ async fn reply<W: AsyncWriteExt + Unpin>(w: &mut W, status: u16, body: Body) {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Content Too Large",
         _ => "Not Implemented",
     };
     let (ctype, body) = match body {

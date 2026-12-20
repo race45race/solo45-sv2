@@ -72,6 +72,13 @@ def api(path="/api", data=None):
     return json.load(urllib.request.urlopen(r, timeout=15))
 
 
+def post_size(path, size):
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{API}{path}", b"x" * size, timeout=10)
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
 def target_of(nbits_hex):
     b = int(nbits_hex, 16)
     return (b & 0xFFFFFF) << (8 * ((b >> 24) - 3))
@@ -201,6 +208,9 @@ def main():
 
         # ---- B: the node can't check a miner's own address
         r = api("/api/settings", {"force_default_address": False})
+        for path, size in (("/api/settings", 5000), ("/api/restore", 250_000)):
+            check(f"B: a request of {size} bytes to {path} is answered with 413", post_size(path, size) == 413)
+        check("B: ... and one that fits still works", post_size("/api/settings", 4096) == 400)  # not JSON
         check("B: 'always pay my address' switched off", r.get("force_default_address") is False, r)
         failing.add("validateaddress")
         c2 = tm.Client()

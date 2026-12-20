@@ -336,8 +336,10 @@ function render(d) {
     $("sv2key").textContent = sv2.authority_pubkey || "-";
     $("sv2url").textContent = sv2.error ? "-" : `stratum2+tcp://<your Umbrel's IP>:${sv2.port}/${sv2.authority_pubkey}`;
     const sp = p.sv2_proposal || {};
-    $("sv2chk").className = sv2.error || sp.ok === false ? "bad" : sp.ok ? "good" : "dim";
+    const paused = sv2.paused_until;  // the node refused Stratum V2 blocks twice in a row: the port is closed for a while
+    $("sv2chk").className = sv2.error || paused || sp.ok === false ? "bad" : sp.ok ? "good" : "dim";
     $("sv2chk").textContent = sv2.error ? "Stratum V2 is off: " + sv2.error
+      : paused ? `port closed until ${new Date(paused * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}: your node refused Stratum V2 blocks (${sp.result || "see the log"}). Those miners use their backup pools; Stratum V1 goes on`
       : sp.ok === true ? `OK for block ${(sp.height || 0).toLocaleString()} (${sp.channel} channel, ${sp.ms} ms, ${ago(sp.at, now)})`
       : sp.ok === false ? `REFUSED for block ${(sp.height || 0).toLocaleString()}: ${sp.result}` : "no Stratum V2 miner yet";
   }
