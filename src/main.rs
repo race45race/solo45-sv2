@@ -77,7 +77,7 @@ async fn serve() -> Result<()> {
     if cfg.sv2_port != 0 {
         // trouble with Stratum V2's key or port must not take the V1 port down with it
         match start_sv2(&pool, &cfg).await {
-            Ok(key) => log!("INFO", "Stratum V2 on :{} (authority key {})", cfg.sv2_port, key),
+            Ok(()) => {}
             Err(e) => {
                 log!("ERROR", "STRATUM V2 IS OFF, only Stratum V1 works: {:#}", e);
                 *pool.sv2_info.write() = json!({"port": cfg.sv2_port, "error": format!("{:#}", e)});
@@ -129,14 +129,35 @@ async fn serve() -> Result<()> {
     Ok(())
 }
 
-/// Open the Stratum V2 port; returns its authority key.
-async fn start_sv2(pool: &Arc<pool::Pool>, cfg: &pool::Config) -> Result<String> {
+/// Open the Stratum V2 port. If it is busy, keep trying in the background: Linux may have lent it to an outgoing
+/// connection (it lies in that range), which blocks it until about a minute after that connection closes.
+async fn start_sv2(pool: &Arc<pool::Pool>, cfg: &pool::Config) -> Result<()> {
     let sv2 = sv2::Sv2::new(&cfg.data_dir)?;
     let key = sv2.authority.public.to_string();
-    let l = tokio::net::TcpListener::bind(("0.0.0.0", cfg.sv2_port)).await?;
-    *pool.sv2_info.write() = json!({"port": cfg.sv2_port, "authority_pubkey": key});
-    tokio::spawn(sv2::serve(pool.clone(), sv2, l));
-    Ok(key)
+    let port = cfg.sv2_port;
+    let first = tokio::net::TcpListener::bind(("0.0.0.0", port)).await;
+    if let Err(e) = &first {
+        log!(
+            "WARNING",
+            "the Stratum V2 port {} is busy: {} (trying on; Stratum V1 works meanwhile)",
+            port,
+            e
+        );
+        *pool.sv2_info.write() = json!({"port": port, "error": format!("its port is busy, trying on: {}", e)});
+    }
+    let pool = pool.clone();
+    let open = move |l| {
+        *pool.sv2_info.write() = json!({"port": port, "authority_pubkey": key});
+        log!("INFO", "Stratum V2 on :{} (authority key {})", port, key);
+        tokio::spawn(sv2::serve(pool.clone(), sv2, l));
+    };
+    match first {
+        Ok(l) => open(l),
+        Err(_) => {
+            tokio::spawn(async move { open(sv2::open_port(port, true).await) });
+        }
+    }
+    Ok(())
 }
 
 fn rpc_from_env() -> Result<rpc::Rpc> {

@@ -331,6 +331,27 @@ def main():
         pool.wait(30)
         srv.shutdown()
 
+        print("--- the Stratum V2 port is busy when the pool starts")
+        busy = socket.socket()
+        wait_for(lambda: busy.bind(("0.0.0.0", SV2)) or True, 90, 1)
+        busy.listen()
+        n, w = log().count("Stratum V2 on :"), log().count("trying on")
+        pool = start(addr)
+        check("the pool starts, V1 is open, the API says the Stratum V2 port is busy",
+              wait_for(pool.ready, 30) and port_open(V1) and "busy" in (api()["pool"]["sv2"] or {}).get("error", ""), api()["pool"]["sv2"])
+        time.sleep(5)
+        check("it says so once, not at every try", log().count("trying on") == w + 1, log().count("trying on") - w)
+        busy.close()
+        check("a few seconds after the port is free, Stratum V2 is on by itself",
+              wait_for(lambda: log().count("Stratum V2 on :") == n + 1, 90) and "error" not in api()["pool"]["sv2"]
+              and api()["pool"]["sv2"].get("authority_pubkey"), api()["pool"]["sv2"])
+        h0 = height()
+        m = miner("extended", "afterbusy", 1)
+        m.wait()
+        check("a Stratum V2 miner's block is accepted then", wait_for(lambda: height() == h0 + 1, 10), m.out()[-200:])
+        pool.terminate()
+        pool.wait(30)
+
         print("--- a damaged key file")
         kp = os.path.join(DATA, "sv2-authority.json")
         open(kp, "w").write("{broken")

@@ -182,6 +182,22 @@ impl Sv2 {
     }
 }
 
+/// Open the Stratum V2 port, trying every 2 s for as long as something else has it; the log says so once (`said`: it has).
+pub async fn open_port(port: u16, mut said: bool) -> TcpListener {
+    loop {
+        match TcpListener::bind(("0.0.0.0", port)).await {
+            Ok(l) => return l,
+            Err(e) => {
+                if !said {
+                    log!("WARNING", "opening the Stratum V2 port: {} (trying on)", e);
+                    said = true;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    }
+}
+
 /// Take Stratum V2 miners; while the pool pauses Stratum V2 (Pool::check_sv2_job) the port is really closed, so that
 /// miners (and their checks whether the main pool is back) see it down and stay on their backup pools.
 pub async fn serve(pool: Arc<Pool>, sv2: Arc<Sv2>, listener: TcpListener) {
@@ -192,19 +208,7 @@ pub async fn serve(pool: Arc<Pool>, sv2: Arc<Sv2>, listener: TcpListener) {
         if let Some(until) = until {
             drop(listener);
             tokio::time::sleep(Duration::from_secs_f64((until - now_f()).clamp(0.0, 86400.0))).await;
-            let mut said = false;
-            listener = loop {
-                match TcpListener::bind(("0.0.0.0", pool.cfg.sv2_port)).await {
-                    Ok(l) => break l,
-                    Err(e) => {
-                        if !said {
-                            log!("WARNING", "opening the Stratum V2 port again: {} (trying on)", e);
-                            said = true;
-                        }
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                    }
-                }
-            };
+            listener = open_port(pool.cfg.sv2_port, false).await;
             pool.sv2_pause.send_replace(None);
             log!(
                 "INFO",

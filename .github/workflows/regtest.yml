@@ -31,6 +31,8 @@ jobs:
           curl -fsSLO https://bitcoincore.org/bin/bitcoin-core-32.1/SHA256SUMS
           sha256sum --ignore-missing -c SHA256SUMS
           tar xzf bitcoin-32.1-x86_64-linux-gnu.tar.gz
+      - name: Keep the tests' Stratum V2 ports free of outgoing connections (one blocks its port for a minute)
+        run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=34250-34299
       - name: Put the checkout where the tools expect it
         run: ln -s "$GITHUB_WORKSPACE" ~/solo45-sv2
       - name: Stratum V1 found blocks (node down and starting too)
