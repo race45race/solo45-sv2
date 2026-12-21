@@ -145,6 +145,19 @@ def main():
           all([l["result"] for l in lines if l["hash"] == h] == ["sending", None] for h in blocks)
           and all(l.get("hex") for l in lines if l["hash"] in blocks))
     check("Core's own V1 job still passes the node's block check", api()["pool"]["proposal"].get("ok") is True)
+
+    # connections closed right after the handshake (how Braiins OS tests a pool) and passed block checks don't fill the log
+    key = api()["pool"]["sv2"]["authority_pubkey"]
+    probes = [subprocess.run([os.path.expanduser("~/solo45-sv2/target/release/solo45-sv2"), "sv2-miner", "127.0.0.1:34260", key,
+                              "probe", "0"], env=dict(os.environ, SOLO45_TEST_PROBE="1"), capture_output=True, timeout=30).returncode
+              for _ in range(3)]
+    time.sleep(1)
+    log = open(os.path.join(CORE_DIR, "pool.log")).read()
+    log = log[log.rfind(": stratum on :"):]  # since the last start
+    closed = [l for l in log.splitlines() if "closed before SetupConnection" in l]
+    check("3 connection tests give one log line", probes == [0, 0, 0] and len(closed) == 1, (probes, closed))
+    v1 = [l for l in log.splitlines() if " INFO block check OK" in l]
+    check("passed block checks: a line for the first of each kind only", len(v1) <= 3, v1[:5])
     return finish()
 
 

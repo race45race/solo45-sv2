@@ -224,7 +224,11 @@ pub async fn serve(pool: Arc<Pool>, sv2: Arc<Sv2>, listener: TcpListener) {
                 let (pool, sv2) = (pool.clone(), sv2.clone());
                 tokio::spawn(async move {
                     if let Err(e) = connection(pool.clone(), sv2, stream, peer).await {
-                        log!("INFO", "Stratum V2 {}: {:#}", peer.ip(), e);
+                        if e.is::<Probe>() {
+                            pool.sv2_probe(&peer.ip().to_string());
+                        } else {
+                            log!("INFO", "Stratum V2 {}: {:#}", peer.ip(), e);
+                        }
                     }
                     pool.conn_close(peer.ip());
                 });
@@ -431,6 +435,18 @@ async fn connection(pool: Arc<Pool>, sv2: Arc<Sv2>, stream: TcpStream, peer: Soc
     result
 }
 
+/// A connection closed after the handshake, before its first message: Braiins OS tests its pools like this.
+#[derive(Debug)]
+struct Probe;
+
+impl std::fmt::Display for Probe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("closed before SetupConnection")
+    }
+}
+
+impl std::error::Error for Probe {}
+
 /// SetupConnection's flag bit for "I choose the transactions myself".
 const REQUIRES_WORK_SELECTION: u32 = 0b10;
 /// ... for "I must roll version bits", and the answer's flag for "don't roll them" (the owner's version mask is 0).
@@ -464,7 +480,7 @@ impl Conn {
         let mut f = tokio::time::timeout(Duration::from_secs(10), frx.recv())
             .await
             .map_err(|_| anyhow!("no SetupConnection"))?
-            .ok_or_else(|| anyhow!("closed before SetupConnection"))?;
+            .ok_or(Probe)?;
         let header = f.header();
         let (msg, _) =
             parse_message_frame_with_tlvs(header, f.payload(), &[]).map_err(|e| anyhow!("parse: {:?}", e))?;
@@ -1279,6 +1295,10 @@ pub async fn test_miner(addr: &str, pubkey: &str, user: &str, shares: u32, pause
     let noise = NoiseTcpStream::connect(stream, init, HANDSHAKE_TIMEOUT)
         .await
         .map_err(|e| anyhow!("handshake: {:?}", e))?;
+    // SOLO45_TEST_PROBE=1: close right after the handshake, like Braiins OS testing a pool
+    if std::env::var("SOLO45_TEST_PROBE").is_ok_and(|v| v == "1") {
+        return Ok(());
+    }
     let (mut r, mut w) = noise.into_split();
     // frames are read in their own task (read_frame is not cancel-safe), so the miner keeps taking new work while it
     // pauses between shares, like a real miner

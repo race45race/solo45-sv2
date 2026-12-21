@@ -385,6 +385,8 @@ pub struct Stats {
     pub best: Value,
     window_best: (f64, String),
     stats_mark: (u64, u64),
+    /// what the next stats line sums up instead of a log line each
+    routine: Routine,
     pub share_log: VecDeque<Value>,
     share_seq: u64,
     pub last_switch: Value,
@@ -407,6 +409,54 @@ pub struct Stats {
 }
 
 const RECENT_BLOCKS: usize = 30;
+
+/// Routine events that would fill the log: passed block checks and Stratum V2 connections closed before their first
+/// message (how Braiins OS tests a pool). The first of each kind has its own line, and so does the first check to pass
+/// after a refusal; the others are counted for the stats line. A refused check is always logged in full.
+#[derive(Default)]
+struct Routine {
+    checks_ok: u32,
+    slowest_ms: u64,
+    probes: u32,
+    /// kinds of check that passed since the start or since their last refusal: (V1 / SV2 channel kind, no transactions?)
+    passed: HashSet<(&'static str, bool)>,
+    /// addresses whose first probe was logged
+    probed: HashSet<String>,
+}
+
+const MAX_PROBED: usize = 256;
+
+impl Routine {
+    /// A block check's result. True = a passed check that deserves its own line.
+    fn check(&mut self, kind: &'static str, no_txs: bool, ok: bool, ms: u64) -> bool {
+        if !ok {
+            self.passed.retain(|p| p.0 != kind);
+            return false;
+        }
+        self.checks_ok += 1;
+        self.slowest_ms = self.slowest_ms.max(ms);
+        self.passed.insert((kind, no_txs))
+    }
+
+    /// A Stratum V2 connection closed before its first message. True = log it.
+    fn probe(&mut self, ip: &str) -> bool {
+        self.probes += 1;
+        self.probed.len() < MAX_PROBED && self.probed.insert(ip.to_string())
+    }
+
+    /// The part of the stats line, and a new count.
+    fn take(&mut self) -> String {
+        let mut out = String::new();
+        if self.checks_ok > 0 {
+            out += &format!(", {} block checks OK (slowest {} ms)", self.checks_ok, self.slowest_ms);
+        }
+        if self.probes > 0 {
+            out += &format!(", {} connection tests", self.probes);
+        }
+        (self.checks_ok, self.slowest_ms, self.probes) = (0, 0, 0);
+        out
+    }
+}
 
 impl Stats {
     fn recent_for(&mut self, height: u64) -> Option<&mut Value> {
@@ -1559,14 +1609,24 @@ impl Pool {
         let t0 = Instant::now();
         let res = match self.propose(&job, &spk, 60).await {
             Ok(v) => v,
-            Err(e) => json!(format!("rpc error: {}", e)),
+            Err(e) => {
+                // no answer (the node is stopping, starting or busy) is not a refusal; the next job gets checked
+                log!(
+                    "WARNING",
+                    "block check for {} (job {}): no answer: {}",
+                    job.height,
+                    job.id,
+                    e
+                );
+                return;
+            }
         };
         if res == json!("inconclusive-not-best-prevblk") {
             return; // a newer block arrived meanwhile; the next job gets checked
         }
         let ms = t0.elapsed().as_millis() as u64;
         let ok = res.is_null();
-        {
+        let own_line = {
             let mut s = self.stats.lock();
             push_capped(&mut s.check_times, ms);
             s.proposal = json!({"ok": ok, "result": res, "height": job.height, "at": now_f(), "outputs": 1});
@@ -1575,19 +1635,20 @@ impl Pool {
                 r["check_ok"] = json!(ok);
                 r["check_ms"] = json!(ms);
             }
-            if ok {
-                s.proposal_checked.insert(spk);
-            }
-        }
+            let new_payout = ok && s.proposal_checked.insert(spk);
+            s.routine.check("V1", job.tx_data.is_empty(), ok, ms) || new_payout
+        };
         if ok {
-            log!(
-                "INFO",
-                "block check OK for {} (job {}, {} txs) in {} ms",
-                job.height,
-                job.id,
-                job.tx_data.len(),
-                ms
-            );
+            if own_line {
+                log!(
+                    "INFO",
+                    "block check OK for {} (job {}, {} txs) in {} ms",
+                    job.height,
+                    job.id,
+                    job.tx_data.len(),
+                    ms
+                );
+            }
             return;
         }
         log!("ERROR", "BLOCK PROPOSAL REJECTED at height {}: {}", job.height, res);
@@ -1660,26 +1721,32 @@ impl Pool {
                 return; // a newer block arrived meanwhile; its work gets checked
             }
             let (ok, ms) = (res.is_null(), t0.elapsed().as_millis() as u64);
-            let v1_ok = {
+            let (v1_ok, own_line) = {
                 let mut s = me.stats.lock();
+                let own_line = s.routine.check(kind, job.tx_data.is_empty(), ok, ms);
                 if let Some(r) = s.recent_for(job.height) {
                     r["sv2_check_ok"] = json!(ok);
                 }
                 s.sv2_proposal =
                     json!({"ok": ok, "result": res, "height": job.height, "at": now_f(), "channel": kind, "ms": ms});
-                s.proposal["ok"] == json!(true) && s.proposal["height"] == json!(job.height)
+                (
+                    s.proposal["ok"] == json!(true) && s.proposal["height"] == json!(job.height),
+                    own_line,
+                )
             };
             let pause = me.sv2_check.lock().verdict(form, ok, v1_ok);
             if ok {
-                log!(
-                    "INFO",
-                    "Stratum V2 block check OK for {} (job {}, {} channel, {} txs) in {} ms",
-                    job.height,
-                    job.id,
-                    kind,
-                    job.tx_data.len(),
-                    ms
-                );
+                if own_line {
+                    log!(
+                        "INFO",
+                        "Stratum V2 block check OK for {} (job {}, {} channel, {} txs) in {} ms",
+                        job.height,
+                        job.id,
+                        kind,
+                        job.tx_data.len(),
+                        ms
+                    );
+                }
             } else {
                 log!(
                     "ERROR",
@@ -2528,25 +2595,38 @@ impl Pool {
         }
     }
 
+    /// A Stratum V2 connection closed before its first message: one line per address, then only counted.
+    pub fn sv2_probe(&self, ip: &str) {
+        if self.stats.lock().routine.probe(ip) {
+            log!(
+                "INFO",
+                "Stratum V2 {}: closed before SetupConnection (a connection test? later ones are only counted)",
+                ip
+            );
+        }
+    }
+
     fn log_stats(&self, now: f64) {
         let workers = self.worker_count();
         let mut s = self.stats.lock();
         let rejected_total: u64 = s.rejected.values().sum();
         let accepted = s.accepted - s.stats_mark.0;
         let rejected = rejected_total - s.stats_mark.1;
-        let th = hashrate(s.shares.iter(), 300f64.min((now - self.started).max(60.0)), now) / 1e12;
+        let th = hashrate(s.shares.iter(), 300f64.min((now - self.started).max(60.0)), now) / 1e12 + 0.0; // + 0.0: no shares sum up to -0.0
         let best = if s.window_best.0 > 0.0 {
             format!(", best {} ({})", fmt_diff(s.window_best.0), s.window_best.1)
         } else {
             String::new()
         };
+        let routine = s.routine.take();
         log!(
             "INFO",
-            "stats: {} workers, {:.1} TH/s (5 min), {} shares accepted, {} rejected in 5 min{}",
+            "stats: {} workers, {:.1} TH/s (5 min), {} shares accepted, {} rejected in 5 min{}{}",
             workers,
             th,
             commas(accepted),
             rejected,
+            routine,
             best
         );
         s.stats_mark = (s.accepted, rejected_total);
@@ -3425,6 +3505,34 @@ fn check_every_s(s: &Stats) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routine_lines_are_counted_and_news_is_logged() {
+        let mut r = Routine::default();
+        assert_eq!(r.take(), "", "nothing to report");
+        // the first pass of each kind has its own line, the rest are counted
+        assert!(r.check("V1", true, true, 4));
+        assert!(r.check("V1", false, true, 180));
+        assert!(r.check("extended", false, true, 170));
+        assert!(!r.check("V1", false, true, 215));
+        assert!(!r.check("V1", true, true, 3));
+        assert_eq!(r.take(), ", 5 block checks OK (slowest 215 ms)");
+        assert_eq!(r.take(), "", "a new count");
+        // a refusal is never counted as passed, and the next pass of that kind (only) is news again
+        assert!(!r.check("V1", false, false, 90));
+        assert!(!r.check("extended", false, true, 170));
+        assert!(r.check("V1", false, true, 180));
+        assert!(!r.check("V1", false, true, 180));
+        // connection tests: one line per address, and the list of addresses can't grow without end
+        assert!(r.probe("10.0.0.1"));
+        assert!(!r.probe("10.0.0.1"));
+        assert!(r.probe("10.0.0.2"));
+        assert_eq!(r.take(), ", 3 block checks OK (slowest 180 ms), 3 connection tests");
+        for i in 0..2 * MAX_PROBED {
+            r.probe(&format!("10.1.{}.{}", i / 256, i % 256));
+        }
+        assert_eq!(r.probed.len(), MAX_PROBED);
+    }
 
     #[test]
     fn extranonce1_is_never_given_twice() {

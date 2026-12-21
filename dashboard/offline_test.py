@@ -213,7 +213,7 @@ check("Avalon controls: auto / fixed 15-100% / hold 60-85 °C, work mode 0-2, on
       and _v_mode == (200, {"ok": True, "mode": "Medium"}) and _v_badmode == 400 and _v_refuse == 502 and _v_kept == 30
       and _f1 == 30 and _f2 is None and _f3 is None and _fixed_sent == [("10.9.9.16", "fan-spd", 30)]
       and _v_t == (200, {"ok": True, "fan": "hold 72 °C"}) and _v_t_saved == (72, None) and _v_t_bad == 400
-      and _steps == [20, 15, None, None, 20, 30, 100, 95]
+      and _steps == [20, 15, None, None, 17, 27, 100, 98]
       and _v_auto == (200, {"ok": True, "fan": "auto"}) and _v_after_auto == (None, None) and _v_idle is None
       and ("10.9.9.16", "fan-spd", -1) in _sent and ("10.9.9.16", "workmode", "set,1") in _sent,
       str([_v_fan, _v_saved, _v_low, _v_notav, _v_mode, _v_badmode, _v_refuse, _v_kept, _f1, _f2, _f3, _fixed_sent,
@@ -655,6 +655,58 @@ with server.lock:
     server.S["miners"]["1"]["best"] = 1e3
     _rose2 = server.track_ever()
     server.S["ever"], server.S["daily"], server.S["miners"] = _old
+# the Home tile's all-time record is the card's, not only what the miners report now, and never another coin's
+with server.lock:
+    _old = (server.S["ever"], server.S["miners"], dict(server.S["solo45"]))
+    server.S["ever"] = {"S19": 1.3e11, "Bx": 2.8e10}
+    server.S["miners"] = {"1": {"ip": "1", "name": "S19", "best": 1.6e9, "ok": True, "first_seen": time.time()},
+                          "2": {"ip": "2", "name": "Bch", "best": 9e13, "ok": True, "other_coin": True, "first_seen": time.time()}}
+    _rec1 = server.best_record()
+    server.S["miners"]["1"]["best"] = 2e11  # a new record counts at once
+    _rec2 = server.best_record()
+    server.S["ever"], server.S["miners"] = {}, {}
+    _rec3 = server.best_record()
+    server.S["ever"], server.S["miners"], server.S["solo45"] = _old
+check("all-time record: the highest of every record kept, not another coin's",
+      _rec1 == {"name": "S19", "diff": 1.3e11} and _rec2 == {"name": "S19", "diff": 2e11} and _rec3 is None
+      and server.snapshot()["totals"]["best"] == server.best_record(), str((_rec1, _rec2, _rec3)))
+
+
+def _ev(memo, diff, name, names=("S19", "Bx"), pool=1.2e10):
+    snap = {"miners": [], "totals": {"best": {"name": name, "diff": diff}, "netdiff": 1.4e14},
+            "miner_best_ever": dict.fromkeys(names, 1.0), "solo45": {"up": True, "best_ever": {"diff": pool, "worker": "S21"}}}
+    return [e[1] for e in server.notify_events(snap, memo) if e[0] == "best"]
+
+
+_memo = {}
+_evs = [_ev(_memo, 1.306e11, "S19"),                                        # the first look: nothing old is sent
+        _ev(_memo, 1.306e11, "S19", pool=2e10),                             # the pool's own best rose, the record didn't
+        _ev(_memo, 1.5e11, "Bx"),                                           # a real record
+        _ev(_memo, 1.5003e11, "Bx"),                                        # the same share, rounded differently
+        _ev(_memo, 3e11, "New", names=("S19", "Bx", "New")),                # a new miner brings its old record
+        _ev(_memo, 4e11, "New", names=("S19", "Bx", "New"))]                # and then beats it
+check("the new-record alert: only when the all-time record of the card is beaten",
+      _evs == [[], [], ["New best share ever: %s" % server.fmt_diff(1.5e11)], [], [],
+               ["New best share ever: %s" % server.fmt_diff(4e11)]], str(_evs))
+
+# holding a temperature: a Nano 3S whose chips move 0.8 °C per 1 % of fan settles instead of swinging 30 % <-> 35 %
+_saved_tgt2, _orig_cmd2 = dict(server.CFG.get("avalon_target") or {}), server.avalon_cmd
+server.CFG["avalon_target"] = {"10.9.9.51": 65}
+_fan = {"v": 30}
+server.avalon_cmd = lambda ip, k, v, timeout=4: (_fan.update(v=v), (True, "ok"))[1]
+try:
+    _changes = []
+    for _i in range(60):
+        _tc = 91 - 0.8 * _fan["v"]
+        if server.avalon_fan_control("10.9.9.51", _tc, _fan["v"], now=1e9 + 61 * _i) is not None:
+            _changes.append((_i, _fan["v"]))
+    _tc = 91 - 0.8 * _fan["v"]
+finally:
+    server.avalon_cmd = _orig_cmd2
+    server.CFG["avalon_target"] = _saved_tgt2
+    server.avalon_ctl.pop("10.9.9.51", None)
+check("Avalon hold °C: the fan settles near the target instead of swinging", len(_changes) <= 3 and _changes[-1][0] < 10
+      and abs(_tc - 65) <= 1.5, str((_changes, _tc)))
 _ihtml = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"), encoding="utf-8").read()
 check("all-time best: kept above a restarted miner's own record, and shown on the card",
       _rose and not _rose2 and _ever == {"T21": 2e9, "Bx": 1.7e9, "Old": 3.0} and "miner_best_ever" in _ihtml,

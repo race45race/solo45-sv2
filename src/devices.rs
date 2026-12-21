@@ -1,6 +1,7 @@
 //! Miner hardware readings for the status page: temperature, fan and watts, read straight from each connected
 //! miner on the home network, the way the Solo45 dashboard reads them (no logins, read only):
 //!  - AxeOS (Bitaxe): HTTP GET /api/system/info on port 80;
+//!  - Hammer Miner Thor: HTTP GET /v2/miner/status on port 80;
 //!  - Braiins OS and other CGMiner-API miners: the JSON API on port 4028 ("temps", "fans", "tunerstatus").
 //! Only private IPv4 addresses of miners that are connected right now are asked, every 30 s, with short timeouts.
 use crate::pool::Pool;
@@ -142,6 +143,25 @@ pub fn from_axeos(i: &Value) -> Value {
     })
 }
 
+/// Hammer Thor /v2/miner/status -> the readings shown on the page. The Thor X1 has no chip sensor: the board's then.
+pub fn from_thor(s: &Value) -> Value {
+    let chips = s["chips"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| num(&c["temperature"]));
+    json!({
+        "kind": "thor",
+        "model": "Hammer Thor",
+        "temp": chips.reduce(f64::max).or_else(|| num(&s["temp_board"])).filter(|t| *t > 0.0),
+        "vr_temp": num(&s["temp_vcore"]).filter(|t| *t > 0.0),
+        "fan": num(&s["fan_target_speed"]),
+        "watts": num(&s["power_consumption"]),
+        "freq": num(&s["frequency"]),
+        "mv": num(&s["coreVoltage"]).filter(|v| *v > 0.0).map(|v| v * 10.0),
+    })
+}
+
 /// CGMiner-API replies (Braiins OS) -> the readings shown on the page.
 pub fn from_cgminer(temps: &Value, fans: &Value, tuner: &Value) -> Value {
     let list = |v: &Value, k: &str| v[k].as_array().cloned().unwrap_or_default();
@@ -215,15 +235,23 @@ pub fn from_avalon(mm: &str) -> Value {
     })
 }
 
+/// Read one miner. A miner whose kind is known is only asked in its own language: the others fill its log with errors.
 async fn read_device(ip: &str, kind: Option<&str>) -> Option<Value> {
-    if kind != Some("braiins") {
+    if matches!(kind, None | Some("bitaxe")) {
         if let Some(i) = http_json(ip, "/api/system/info").await {
             if i.get("ASICModel").is_some() || i.get("hashRate").is_some() {
                 return Some(from_axeos(&i));
             }
         }
     }
-    if kind != Some("bitaxe") {
+    if matches!(kind, None | Some("thor")) {
+        if let Some(r) = http_json(ip, "/v2/miner/status").await {
+            if r["data"].get("current_hashrate").is_some() {
+                return Some(from_thor(&r["data"]));
+            }
+        }
+    }
+    if !matches!(kind, Some("bitaxe" | "thor")) {
         let temps = cgminer(ip, "temps").await;
         let fans = cgminer(ip, "fans").await;
         if temps.is_some() || fans.is_some() {
@@ -339,6 +367,53 @@ mod tests {
         assert!(http_complete(chunked.as_bytes()));
         assert_eq!(parse_http_json(chunked.as_bytes()).unwrap()["power"], 87.2);
         assert!(parse_http_json(b"HTTP/1.1 404 Not Found\r\n\r\n{}").is_none());
+    }
+
+    #[test]
+    fn thor_readings() {
+        let s = json!({"current_hashrate": 3622701039926u64, "temp_board": 43.8, "temp_vcore": 78.0, "power_consumption": 39.0,
+            "fan_target_speed": 43, "frequency": 525, "coreVoltage": 104});
+        let d = from_thor(&s);
+        assert_eq!((d["temp"].as_f64(), d["vr_temp"].as_f64()), (Some(43.8), Some(78.0)));
+        assert_eq!((d["fan"].as_f64(), d["watts"].as_f64()), (Some(43.0), Some(39.0)));
+        assert_eq!((d["freq"].as_f64(), d["mv"].as_f64()), (Some(525.0), Some(1040.0)));
+        let p2 = from_thor(&json!({"temp_board": 40, "chips": [{"temperature": 58.5}, {"temperature": 61.0}, {}]}));
+        assert_eq!(p2["temp"], 61.0);
+    }
+
+    /// A Thor on this address answers only its own path: once its kind is known, nothing else is asked.
+    #[tokio::test]
+    async fn a_known_miner_is_only_asked_in_its_own_language() {
+        let asked = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let Ok(srv) = tokio::net::TcpListener::bind(("127.0.0.45", 80)).await else {
+            return; // port 80 needs rights this machine doesn't give
+        };
+        let seen = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = srv.accept().await {
+                let mut b = [0u8; 1024];
+                let n = c.read(&mut b).await.unwrap_or(0);
+                let path = String::from_utf8_lossy(&b[..n])
+                    .split(' ')
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_string();
+                let r = if path == "/v2/miner/status" {
+                    let j = r#"{"data":{"current_hashrate":1,"temp_board":40}}"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", j.len(), j)
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string()
+                };
+                seen.lock().push(path);
+                let _ = c.write_all(r.as_bytes()).await;
+            }
+        });
+        let first = read_device("127.0.0.45", None).await.expect("a Thor");
+        assert_eq!(first["kind"], "thor");
+        assert_eq!(*asked.lock(), ["/api/system/info", "/v2/miner/status"]);
+        asked.lock().clear();
+        assert!(read_device("127.0.0.45", first["kind"].as_str()).await.is_some());
+        assert_eq!(*asked.lock(), ["/v2/miner/status"]);
     }
 
     #[test]

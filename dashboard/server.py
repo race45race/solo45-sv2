@@ -1006,9 +1006,10 @@ def avalon_cmd(ip, key, value, timeout=4):
 def avalon_fan_control(ip, temp, fan_now, now=None):
     """Keeps a dashboard fan choice in force (called on every poll of the miner).
     Fixed %: sent again when the fan runs slower than asked, e.g. after the miner restarted on its own auto fan.
-    Hold °C: once a minute, 5 % more fan when the chip average is over the target (10 % when over by more than
-    4 °C, 100 % at 85 °C), 5-10 % less when under it, never below the miner's 15 % minimum. A fan the miner sped
-    up itself (faster than asked) is left alone. Returns the % it sent, or None."""
+    Hold °C: once a minute, 2 % more fan when the chip average is over the target (5 % when over by more than 3 °C,
+    10 % by more than 4 °C, 100 % at 85 °C), as much less when under it, never below the miner's 15 % minimum. Small
+    steps close to the target, because 5 % moves a Nano 3S's chips by 4 °C: past the other side of it, and back again.
+    A fan the miner sped up itself (faster than asked) is left alone. Returns the % it sent, or None."""
     now = time.time() if now is None else now
     fixed = (CFG.get("avalon_fan") or {}).get(ip)
     target = (CFG.get("avalon_target") or {}).get(ip)
@@ -1037,14 +1038,16 @@ def avalon_fan_control(ip, temp, fan_now, now=None):
         pct = int(fixed)
     elif temp is not None:
         err = temp - target
+        step = 2 if abs(err) <= 3 else 5 if abs(err) <= 4 else 10
         if temp >= AVALON_HOT_C:
             pct = 100
         elif err > 1.5:
-            pct += 5 if err <= 4 else 10
+            pct += step
         elif err < -1.5:
-            pct -= 5 if err >= -4 else 10
+            pct -= step
         pct = max(AVALON_FAN_MIN, min(100, pct))
     slow = fan_now is not None and fan_now < pct - 2
+    slowed = bool(c["at"]) and fan_now is not None and fan_now < c["pct"] - 2  # than last asked, not than asked now
     if pct == c["pct"] and not slow and c["at"]:
         return None
     c["at"] = now
@@ -1056,7 +1059,7 @@ def avalon_fan_control(ip, temp, fan_now, now=None):
     if ok:
         c["pct"] = pct
     print("Avalon %s: fan %s%% -> %d%% (%s%s): %s" % (ip, "?" if fan_now is None else int(fan_now), pct,
-          "fixed" if fixed else "holding %s °C, chips %s °C" % (target, temp), ", it had slowed" if slow else "", msg), flush=True)
+          "fixed" if fixed else "holding %s °C, chips %s °C" % (target, temp), ", it had slowed" if slowed else "", msg), flush=True)
     return pct if ok else None
 
 
@@ -1833,6 +1836,17 @@ def track_ever():
     return rose
 
 
+def best_record():
+    """The fleet's all-time best share (lock held), as on the best-share card: {"name", "diff"} or None. Not only this
+    pool's own record or what the miners report now: both can be younger than a record brought along or seen before."""
+    rec = [(v, n) for n, v in S["ever"].items() if isinstance(v, (int, float)) and v > 0]
+    rec += [(m["best"], m.get("name")) for m in S["miners"].values() if m.get("best") and not m.get("other_coin")]
+    if not rec:
+        return None
+    diff, name = max(rec, key=lambda r: r[0])
+    return {"name": name, "diff": diff}
+
+
 def best_today():
     """Each miner's best share today vs the typical best for the hashes it did (hashes / 2^32)."""
     rows, fleet_best, fleet_hashes, fleet_at, fleet_name = [], 0, 0.0, None, None
@@ -2029,8 +2043,6 @@ def snapshot():
             return {"expected_s": e, "p_day": 1 - math.exp(-86400 / e),
                     "p_year": 1 - math.exp(-365.25 * 86400 / e)}
 
-        best = max(up + [m for m in miners if m.get("best")],
-                   key=lambda m: m.get("best") or 0, default=None)
         bt, br, solo_ths = best_today(), best_round(), by_pool.get(APP_NAME, 0)
         lead = br["miners"][0] if br["miners"] else {}
         return {
@@ -2069,7 +2081,7 @@ def snapshot():
                 "odds": odds(total),
                 "odds_by_pool": {p: odds(v) for p, v in by_pool.items()},
                 "expected_s": exp_s,
-                "best": {"name": best["name"], "diff": best["best"]} if best and best.get("best") else None,
+                "best": best_record(),
             },
             "history": S["history"],
             "found": S["found"][-5:],
@@ -2576,15 +2588,18 @@ def notify_events(snap, memo):
                 ". Reward about %.4f BTC." % (reward / 1e8) if reward else ""), 5, "tada,moneybag"))
     memo["found"] = set(found) | memo.get("found", set())
     so = snap.get("solo45") or {}
-    best = so.get("best_ever") or {}
-    if so.get("up") and best.get("diff"):
-        if memo.get("best") and best["diff"] > memo["best"]:
+    # the all-time record of the best-share card. A miner seen for the first time brings its old record along: that is
+    # no new share. A rise under 0.5 % is the same share, reported once exactly and once rounded
+    best, known = (snap.get("totals") or {}).get("best") or {}, memo.get("ever_names") or set()
+    if best.get("diff"):
+        if memo.get("best") and best["diff"] > memo["best"] * 1.005 and best.get("name") in known:
             nd = (snap.get("totals") or {}).get("netdiff")
             events.append(("best", "New best share ever: %s" % fmt_diff(best["diff"]),
-                           "%s found a %s share%s." % (best.get("worker"), fmt_diff(best["diff"]),
+                           "%s found a %s share%s." % (best.get("name"), fmt_diff(best["diff"]),
                                                       ", about 1/%s of a block" % "{:,}".format(round(nd / best["diff"])) if nd else ""),
                            3, "star"))
         memo["best"] = max(best["diff"], memo.get("best") or 0)
+    memo["ever_names"] = known | set(snap.get("miner_best_ever") or {})
     fb = (so.get("policy") or {}).get("fallback_height")
     if fb and not first and fb != memo.get("fallback"):
         events.append(("node", "A filtered job failed your node's check",

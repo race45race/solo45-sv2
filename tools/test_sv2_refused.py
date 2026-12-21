@@ -9,6 +9,8 @@ transactions waiting, a coinbase-only block can only be Core's filtered template
   - the SV2 miner gets the replacement as a new block's work (SetNewPrevHash for the SAME block), so it drops the
     refused job at once (V1's clean_jobs);
   - the next block, mined over SV2, carries the transactions (the node's template) and pays the payout address.
+Before that, one block check gets no answer (HTTP 503, as from a node that is stopping): that is no refusal, so Core
+warns and keeps the job.
   python3 tools/test_sv2_refused.py
 """
 import http.server, json, os, subprocess, sys, threading, time, urllib.request
@@ -20,6 +22,7 @@ NODE_DIR = os.path.expanduser("~/solo45-test/regtest-node")
 CLI = [os.path.expanduser("~/solo45-test/bitcoin-32.1/bin/bitcoin-cli"), "-regtest", f"-datadir={NODE_DIR}", "-rpcport=18543"]
 refused = []
 armed = []  # refuse only once the test has set the policy (the node may hand out a template without the new txs at first)
+busy = []  # [1]: answer the next block check with HTTP 503, like a node that is stopping
 results = []
 
 
@@ -44,7 +47,10 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         params = req.get("params") or [{}]
         data = params[0].get("data", "") if req.get("method") == "getblocktemplate" and isinstance(params[0], dict) else ""
         # tx count: the varint right after the 80-byte header; 01 = coinbase only
-        if data and params[0].get("mode") == "proposal" and data[160:162] == "01" and armed and not refused:
+        if data and params[0].get("mode") == "proposal" and busy == [1]:
+            busy.append(2)
+            out, status = b"Work queue depth exceeded", 503
+        elif data and params[0].get("mode") == "proposal" and data[160:162] == "01" and armed and not refused:
             refused.append(time.time())
             time.sleep(3)  # the miner is already on this job when the refusal comes
             out = json.dumps({"result": "bad-txns-test-refusal", "error": None, "id": req.get("id")}).encode()
@@ -95,8 +101,22 @@ def main():
     try:
         time.sleep(3)
         h0 = int(cli("getblockcount"))
-        a = miner("watcher", 0, 14, a_out)  # only listens: never mines, so the refused job can't become a block
+        a = miner("watcher", 0, 17, a_out)  # only listens: never mines, so the refused job can't become a block
         time.sleep(3)
+        busy.append(1)
+        req = urllib.request.Request(f"http://127.0.0.1:{API}/api/policy", json.dumps(
+            {"mode": "filter", "rules": {"minfee": {"on": True, "sat_vb": 499}}}).encode(), {"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=10).read()
+        for _ in range(30):
+            if len(busy) == 2:
+                break
+            time.sleep(0.1)
+        time.sleep(1)
+        log = open(os.path.join(DATA, "pool.log")).read()
+        prop = json.load(urllib.request.urlopen(f"http://127.0.0.1:{API}/api", timeout=10))["pool"]["proposal"]
+        check("a block check without an answer is a WARNING, not a refusal, and the job stays",
+              len(busy) == 2 and "no answer: " in log and "PROPOSAL REJECTED" not in log and "node's own template" not in log
+              and prop.get("ok") is True, (busy, prop))
         armed.append(1)
         req = urllib.request.Request(f"http://127.0.0.1:{API}/api/policy", json.dumps(
             {"mode": "filter", "rules": {"minfee": {"on": True, "sat_vb": 500}}}).encode(), {"Content-Type": "application/json"})
