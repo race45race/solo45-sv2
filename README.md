@@ -40,7 +40,7 @@ no pool fee. It runs next to the Solo45 app, on its own port, so you can move mi
   Details and Settings tabs with fleet hashrate and odds, every miner's temperature, fan, watts and tuning, best shares
   and journeys, block timing, luck, network and node, phone alerts and backup. It needs nothing from the Solo45 app.
 - **Built-in status page** (also without Umbrel): hashrate over 24 hours, live shares, each miner's best share ever, each miner's temperature, fan
-  and watts (read every 30 s from Bitaxes over AxeOS and from Braiins OS and Canaan Avalon miners over port 4028; read only, no logins), the pool settings (job updates, always pay my address, empty block first, electricity price and power cost a day), each miner's share difficulty (automatic, seconds per share or fixed), a 24-hour chart per miner, the last 30 new blocks (work to V1 and SV2 miners, full template, node's check), block switch times (V1 and
+  and watts (read every 30 s from Bitaxes over AxeOS, from Hammer Thor and Braiins Forge miners, and from Braiins OS and Canaan Avalon miners over port 4028; read only, no logins), the pool settings (job updates, always pay my address, empty block first, electricity price and power cost a day), each miner's share difficulty (automatic, seconds per share or fixed), a 24-hour chart per miner, the last 30 new blocks (work to V1 and SV2 miners, full template, node's check), block switch times (V1 and
   SV2), the node's block check, settings and backup/restore. `?screenshot` hides the payout address and miner IPs.
 - **Small and fast.** One binary for the pool. Load test (tools/load_test.py) with 100 Stratum V1 and 20 Stratum V2 miners on
   mainnet templates for 12 minutes: 7,469 shares, 0.7% of one CPU core, 33-76 MB of memory, a new block's work to
@@ -75,7 +75,7 @@ docker run -d --name solo45-sv2 -p 3347:3347 -p 34255:34255 -v $PWD/data:/data \
   -e SOLO45_DATA_DIR=/data -e SOLO45_WEB_PORT=8347 -e SOLO45_SV2_PORT=34255 \
   -e BITCOIN_RPC_URL=http://<node>:8332/ -e BITCOIN_RPC_USER=<user> -e BITCOIN_RPC_PASS=<pass> \
   -e BITCOIN_ZMQ_HASHBLOCK=tcp://<node>:28332 \
-  ghcr.io/race45race/solo45-sv2:v0.1.5
+  ghcr.io/race45race/solo45-sv2:v0.1.6
 ```
 
 For IPC templates, start Bitcoin Core 32+ as `bitcoin-node -ipcbind=unix` (or `bitcoin -m node -ipcbind=unix`), mount

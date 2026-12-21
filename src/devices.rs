@@ -2,6 +2,7 @@
 //! miner on the home network, the way the Solo45 dashboard reads them (no logins, read only):
 //!  - AxeOS (Bitaxe): HTTP GET /api/system/info on port 80;
 //!  - Hammer Miner Thor: HTTP GET /v2/miner/status on port 80;
+//!  - Braiins Forge: its open metrics page, HTTP GET /metrics on port 8081;
 //!  - Braiins OS and other CGMiner-API miners: the JSON API on port 4028 ("temps", "fans", "tunerstatus").
 //! Only private IPv4 addresses of miners that are connected right now are asked, every 30 s, with short timeouts.
 use crate::pool::Pool;
@@ -53,7 +54,8 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-pub fn parse_http_json(buf: &[u8]) -> Option<Value> {
+/// The body of an HTTP reply, if it is a 200.
+fn http_body(buf: &[u8]) -> Option<Vec<u8>> {
     let pos = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
     if head.split_whitespace().nth(1) != Some("200") {
@@ -61,10 +63,14 @@ pub fn parse_http_json(buf: &[u8]) -> Option<Value> {
     }
     let body = &buf[pos + 4..];
     if head.contains("transfer-encoding: chunked") {
-        serde_json::from_slice(&dechunk(body)?).ok()
+        dechunk(body)
     } else {
-        serde_json::from_slice(body).ok()
+        Some(body.to_vec())
     }
+}
+
+pub fn parse_http_json(buf: &[u8]) -> Option<Value> {
+    serde_json::from_slice(&http_body(buf)?).ok()
 }
 
 /// True once `buf` holds a whole HTTP reply (AxeOS keeps the connection open after it, so don't wait for a close).
@@ -84,9 +90,9 @@ pub fn http_complete(buf: &[u8]) -> bool {
     head.contains("transfer-encoding: chunked") && body.ends_with(b"0\r\n\r\n")
 }
 
-async fn http_json(ip: &str, path: &str) -> Option<Value> {
+async fn http_get(ip: &str, port: u16, path: &str) -> Option<Vec<u8>> {
     let fut = async {
-        let mut s = TcpStream::connect((ip, 80)).await.ok()?;
+        let mut s = TcpStream::connect((ip, port)).await.ok()?;
         let req = format!(
             "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
             path, ip
@@ -101,9 +107,13 @@ async fn http_json(ip: &str, path: &str) -> Option<Value> {
             }
             buf.extend_from_slice(&chunk[..n]);
         }
-        parse_http_json(&buf)
+        Some(buf)
     };
     tokio::time::timeout(TIMEOUT, fut).await.ok().flatten()
+}
+
+async fn http_json(ip: &str, path: &str) -> Option<Value> {
+    parse_http_json(&http_get(ip, 80, path).await?)
 }
 
 async fn cgminer(ip: &str, cmd: &str) -> Option<Value> {
@@ -160,6 +170,42 @@ pub fn from_thor(s: &Value) -> Value {
         "freq": num(&s["frequency"]),
         "mv": num(&s["coreVoltage"]).filter(|v| *v > 0.0).map(|v| v * 10.0),
     })
+}
+
+/// A Braiins Forge's metrics page (Prometheus text) -> the readings shown on the page; None if it's something else's.
+pub fn from_forge(text: &str) -> Option<Value> {
+    let all = |name: &str, label: &str| -> Vec<f64> {
+        text.lines()
+            .filter_map(|l| {
+                // name{labels} value time
+                let rest = l.strip_prefix(name)?;
+                let rest = match rest.strip_prefix('{') {
+                    Some(r) => {
+                        let (labels, r) = r.split_once('}')?;
+                        labels.contains(label).then_some(r)?
+                    }
+                    None => rest,
+                };
+                rest.strip_prefix(' ')?.split(' ').next()?.parse::<f64>().ok()
+            })
+            .filter(|x| x.is_finite())
+            .collect()
+    };
+    let one = |name: &str, label: &str| all(name, label).first().copied();
+    let chips = one("chips_expected", "")?;
+    if all("miner_state", "").is_empty() {
+        return None;
+    }
+    Some(json!({
+        "kind": "forge",
+        "model": if chips == 4.0 { "Braiins Forge Axe" } else { "Braiins Forge" },
+        "temp": all("chip_temperature_celsius", "").into_iter().filter(|t| *t > 0.0 && *t < 150.0).reduce(f64::max),
+        "vr_temp": one("psu_temperature_celsius", "").filter(|t| *t > 0.0),
+        "fan": one("fan_speed_control", ""),
+        "watts": one("psu_power_watts", "type=\"input\""),
+        "freq": one("frequency_hertz", "").map(|f| f / 1e6),
+        "mv": one("psu_voltage_volts", "type=\"psu\"").map(|v| (v * 1000.0).round()),
+    }))
 }
 
 /// CGMiner-API replies (Braiins OS) -> the readings shown on the page.
@@ -251,7 +297,14 @@ async fn read_device(ip: &str, kind: Option<&str>) -> Option<Value> {
             }
         }
     }
-    if !matches!(kind, Some("bitaxe" | "thor")) {
+    if matches!(kind, None | Some("forge")) {
+        if let Some(b) = http_get(ip, 8081, "/metrics").await.and_then(|r| http_body(&r)) {
+            if let Some(d) = from_forge(&String::from_utf8_lossy(&b)) {
+                return Some(d);
+            }
+        }
+    }
+    if !matches!(kind, Some("bitaxe" | "thor" | "forge")) {
         let temps = cgminer(ip, "temps").await;
         let fans = cgminer(ip, "fans").await;
         if temps.is_some() || fans.is_some() {
@@ -379,6 +432,26 @@ mod tests {
         assert_eq!((d["freq"].as_f64(), d["mv"].as_f64()), (Some(525.0), Some(1040.0)));
         let p2 = from_thor(&json!({"temp_board": 40, "chips": [{"temperature": 58.5}, {"temperature": 61.0}, {}]}));
         assert_eq!(p2["temp"], 61.0);
+    }
+
+    #[test]
+    fn forge_readings() {
+        let text = "metrics_dropped 0\nchips_expected 4\nfan_speed_control 20 1797875367744\npsu_temperature_celsius 31.312 1\n\
+            psu_power_watts{type=\"output\"} 65.500 1\npsu_power_watts{type=\"input\"} 78.125 1\npsu_voltage_volts{type=\"psu\"} 1.150 1\n\
+            frequency_hertz{hashboard=\"0\"} 600000000 1\nminer_state{state=\"running\"} 1 1\n\
+            chip_temperature_celsius{chip_addr=\"0\",hashboard=\"0\"} 67.500 1\n\
+            chip_temperature_celsius{chip_addr=\"1\",hashboard=\"0\"} 72.312 1\n";
+        let d = from_forge(text).unwrap();
+        assert_eq!(
+            (d["temp"].as_f64(), d["vr_temp"].as_f64()),
+            (Some(72.312), Some(31.312))
+        );
+        assert_eq!((d["watts"].as_f64(), d["fan"].as_f64()), (Some(78.125), Some(20.0)));
+        assert_eq!((d["freq"].as_f64(), d["mv"].as_f64()), (Some(600.0), Some(1150.0)));
+        assert_eq!(d["model"], "Braiins Forge Axe");
+        assert!(from_forge("go_goroutines 12\nchips_expected_total 4\n").is_none() && from_forge("").is_none());
+        let http = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", text.len(), text);
+        assert_eq!(http_body(http.as_bytes()).unwrap(), text.as_bytes());
     }
 
     /// A Thor on this address answers only its own path: once its kind is known, nothing else is asked.

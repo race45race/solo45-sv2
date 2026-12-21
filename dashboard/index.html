@@ -554,7 +554,7 @@ body.privacy .sensitive { filter: blur(6px); }
       <span class="muted" id="payWatchNote" role="status"></span>
     </div>
     <div class="ai-foot" style="margin:0 0 14px">Shows what other pools paid you (the Payouts card on Details). Off until you enter an address: then the dashboard asks a public server every 30 minutes what that address received (a Bitcoin Cash Electrum server, or mempool.space for Bitcoin). That server learns the address; nothing else leaves your network. Leave both empty to turn it off.</div>
-    <div class="ai-foot" style="margin:0 0 14px">For a miner on another pool. Miners on Solo45 show up by themselves. The dashboard reads Bitaxe (AxeOS), Braiins OS, Thor OS, MARA and stock Bitmain firmware, and asks the miner first, so only an address that answers like a miner is saved.</div>
+    <div class="ai-foot" style="margin:0 0 14px">For a miner on another pool. Miners on Solo45 show up by themselves. The dashboard reads Bitaxe (AxeOS), Braiins OS, Braiins Forge, Thor OS, MARA and stock Bitmain firmware, and asks the miner first, so only an address that answers like a miner is saved.</div>
     <h2>Share difficulty per miner <span class="muted">only changes how often a miner sends shares, not your chance of a block</span></h2>
     <div class="setting-ctl" id="soloAll" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px">
       <span>All miners</span>
@@ -1141,7 +1141,7 @@ function renderMiners(s) {
       const off = m.status === "offline";
       const pct = m.expected_ths ? Math.min(100, (m.ths / m.expected_ths) * 100) : null;
       const jth = m.power && m.ths ? (m.power / m.ths).toFixed(1) : "—";
-      const hot = ((m.kind === "bitaxe" || m.kind === "thor") && m.temp >= 65) || ((m.kind === "braiins" || m.kind === "mara" || m.kind === "bitmain") && m.temp >= 80) || (m.kind === "avalon" && m.temp >= (m.temp_target || 90) + 3);
+      const hot = ((m.kind === "bitaxe" || m.kind === "thor") && m.temp >= 65) || ((m.kind === "braiins" || m.kind === "mara" || m.kind === "bitmain" || m.kind === "forge") && m.temp >= 80) || (m.kind === "avalon" && m.temp >= (m.temp_target || 90) + 3);
       const temp = m.temp != null ? `<span class="${hot ? "hot" : ""}">${Math.round(m.temp)}°</span>` + (m.temp2 ? `<span class="faint"> / ${Math.round(m.temp2)}°</span>` : "") : "—";
       const best = m.best_session != null
         ? `${fmtDiff(m.best_session)} <span class="faint">/ ${fmtDiff(m.best)}</span>`

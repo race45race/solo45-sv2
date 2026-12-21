@@ -91,6 +91,63 @@ check("Hammer Thor X1 is read like a Bitaxe", _t["kind"] == "thor" and _t["name"
       and _t["model"] == "Hammer Thor X1" and abs(_t["ths"] - 3.08) < 1e-9 and _t["temp"] == 52.2
       and _t["temp2"] == 74.5 and _t["power"] == 33.0 and _t["core_mv"] == 1010 and _t["hw_errors"] == 7
       and _t["uptime"] >= 600 and server.kind_cache.get("10.9.9.9") == "thor", str({k: _t.get(k) for k in ("kind", "name", "model", "ths", "temp")}))
+# v0.1.6: a Braiins Forge Axe, from a real reading of its open metrics page
+FORGE = """metrics_dropped 0
+chips_expected 4
+fan_speed_control 20 1797875367744
+fan_rpm{fan="a"} 755 1797875367744
+fan_rpm{fan="b"} 0 1797875367744
+pcb_temperature_celsius{hashboard="0",id="0x48"} 37.875 1797875367734
+psu_temperature_celsius 31.312 1797875367740
+uptime_seconds 499
+psu_power_watts{type="input"} 78.125 1797875368006
+psu_power_watts{type="output"} 65.500 1797875368006
+psu_voltage_volts{type="psu"} 1.150 1797875368006
+frequency_hertz{hashboard="0"} 600000000 1797875367859
+hashrate_hps{hashboard="0"} 4749595028434 1797875367859
+miner_state{state="running"} 1 1797875367859
+application_version_details{built="261130134528",commit="4432f6bbb065"} 1
+pool_submits{pool="0",type="accepted"} 32 1797875366638
+pool_submits{pool="0",type="rejected"} 1 1797875366639
+pool_submits{pool="1",type="accepted"} 0 1797875366183
+pool_submits{pool="1",type="rejected"} 0 1797875366184
+chip_temperature_celsius{chip_addr="0",hashboard="0"} 67.500 1797875367739
+chip_temperature_celsius{chip_addr="1",hashboard="0"} 72.312 1797875367740
+psu_set_voltage_volts 1.150 1797875368006
+"""
+_forge_text = [FORGE]
+_real_text = server.http_text
+server.http_text = lambda url, timeout=3: _forge_text[0] if url == "http://10.9.9.8:8081/metrics" else (_ for _ in ()).throw(ConnectionRefusedError())
+server.http_json, server.cgminer = (lambda *a, **k: (_ for _ in ()).throw(urllib.error.HTTPError("u", 404, "Not Found", None, None))), _no_cgminer
+_workers = server.S["solo45"].get("workers")
+server.S["solo45"]["workers"] = [{"name": "ForgeAxe", "ip": "10.9.9.8", "best_ever": 1.4e6}]
+_f = server.poll_one("10.9.9.8")
+check("Braiins Forge Axe: read from its open metrics page, named by this pool", _f["kind"] == "forge" and _f["name"] == "ForgeAxe"
+      and _f["model"] == "Braiins Forge Axe" and abs(_f["ths"] - 4.7496) < 1e-3 and _f["temp"] == 72.312 and _f["power"] == 78.125
+      and _f["fan"] == 20 and _f["core_mv"] == 1150 and _f["frequency"] == 600 and abs(_f["expected_ths"] - 4.896) < 1e-9
+      and (_f["accepted"], _f["rejected"]) == (32, 1) and _f["version"] == "v20261130" and _f["pool"] == server.APP_NAME
+      and _f["on_fallback"] is False and _f["best"] == 1.4e6, str(_f))
+_forge_text[0] = FORGE.replace('{pool="1",type="accepted"} 0', '{pool="1",type="accepted"} 3')
+server.S["solo45"]["workers"] = []
+server.S["miners"]["10.9.9.8"] = {"name": "ForgeAxe"}
+_f = server.poll_one("10.9.9.8")
+check("... on its backup pool: says so, and keeps its name", _f["on_fallback"] is True and _f["pool"] == "Pool 2" and _f["name"] == "ForgeAxe", str(_f))
+_f = server.poll_one("10.9.9.8")
+check("... and still so while no new share comes", _f["on_fallback"] is True)
+del server.S["miners"]["10.9.9.8"]
+_forge_text[0] = "go_goroutines 12\nchips 3\n"
+try:
+    server.poll_forge("10.9.9.8")
+    _r = False
+except ValueError:
+    _r = True
+check("... another program's metrics page isn't taken for a Forge", _r)
+if _workers is None:
+    server.S["solo45"].pop("workers", None)
+else:
+    server.S["solo45"]["workers"] = _workers
+server.kind_cache.pop("10.9.9.8", None)
+server.http_text, server.http_json, server.cgminer = _real_text, _real_http, _real_cgminer
 check("an offline miner isn't asked in every miner language",
       server.unreachable(urllib.error.URLError(TimeoutError())) and not server.unreachable(urllib.error.HTTPError("u", 404, "x", None, None)))
 _mara = {
@@ -711,6 +768,29 @@ _ihtml = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.ht
 check("all-time best: kept above a restarted miner's own record, and shown on the card",
       _rose and not _rose2 and _ever == {"T21": 2e9, "Bx": 1.7e9, "Old": 3.0} and "miner_best_ever" in _ihtml,
       str((_rose, _rose2, _ever)))
+
+# best of the day: every miner on this pool counts, also one the dashboard can't read, and today's round shares count too
+with server.lock:
+    _old = (server.S["daily"], server.S["round"], server.S["ever"], server.S["miners"])
+    _day = {"date": server.local_now().strftime("%Y-%m-%d"), "since": 1000.0, "miners": {"A": {"best": 50.0, "at": 1001, "hashes": 7.0}}}
+    server.S["daily"], server.S["ever"], server.S["miners"] = _day, {}, {}
+    server.S["round"] = {"since": 500.0, "miners": {"Forge": {"best": 900.0, "at": 1100}, "A": {"best": 20.0, "at": 1200},
+                                                    "Old": {"best": 9e9, "at": 900}, "None": {"best": 0, "at": None}}}
+    server.day_from_round()
+    _d1 = json.loads(json.dumps(_day["miners"]))
+    server.note_day_shares([{"worker": w, "share": d, "t": at, "rejected": rej} for w, d, at, rej in (
+        ("Forge", 800.0, 1300, False), ("New", 70.0, 1300, False), ("A", 5e9, 1300, True), ("A", 60.0, 1300, False))])
+    _d2 = json.loads(json.dumps(_day["miners"]))
+    server.track_ever()
+    _dever = dict(server.S["ever"])
+    _day["date"] = "2026-01-01"
+    server.note_day_shares([{"worker": "A", "share": 1e6, "t": 1400, "rejected": False}])
+    _d3 = _day["miners"]["A"]["best"]
+    server.S["daily"], server.S["round"], server.S["ever"], server.S["miners"] = _old
+check("best of the day: this pool's miners count without readings, today's round bests too, yesterday's not",
+      _d1 == {"A": {"best": 50.0, "at": 1001, "hashes": 7.0}, "Forge": {"best": 900.0, "at": 1100, "hashes": 0.0}}
+      and {n: d["best"] for n, d in _d2.items()} == {"A": 60.0, "Forge": 900.0, "New": 70.0}
+      and _dever == {"A": 60.0, "Forge": 900.0, "New": 70.0} and _d3 == 60.0, str((_d1, _d2, _dever, _d3)))
 
 # best-share round: Refresh starts it over for every miner, and it is saved for the next start
 _code, _r = server.reset_round()

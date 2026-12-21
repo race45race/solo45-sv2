@@ -388,14 +388,7 @@ def solo45_loop():
                 last_seq = new[-1]["seq"]
                 with lock:
                     S["shares"].extend(new)
-                    # Solo45 sees every share, so its miners' best of the day is exact
-                    today = local_now().strftime("%Y-%m-%d")
-                    if S["daily"].get("date") == today:
-                        for sh in new:
-                            rec = S["daily"]["miners"].get(sh["worker"])
-                            if rec is not None and not sh["rejected"] and (sh["share"] or 0) > rec["best"] \
-                                    and sh["t"] >= S["daily"].get("since", 0):
-                                rec["best"], rec["at"] = sh["share"], sh["t"]
+                    note_day_shares(new)
                     note_round_shares(new)
                 broadcast("shares", new)
             p = d["pool"]
@@ -1182,8 +1175,95 @@ def poll_thor(ip):
     }
 
 
+FORGE_PORT = 8081  # a Braiins Forge's metrics page: plain text, no login (its web page and API on port 80 need one)
+BM1370_CORES = 2040
+forge_cache = {}  # ip -> recent hashrate samples, shares sent per pool at the last poll, and the pool in use
+
+
+def parse_metrics(text):
+    """Prometheus text ("name{label="x"} value time") -> [(name, labels, value)]."""
+    out = []
+    for m in re.finditer(r"^([a-z_]+)(?:\{([^}]*)\})? (-?[0-9.]+)(?: \d+)?$", text, re.M):
+        try:
+            out.append((m.group(1), dict(re.findall(r'(\w+)="([^"]*)"', m.group(2) or "")), float(m.group(3))))
+        except ValueError:
+            pass
+    return out
+
+
+def http_text(url, timeout=3):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return r.read(262144).decode("utf-8", "replace")
+
+
+def poll_forge(ip):
+    """Braiins Forge Axe (4 x BM1370, wired): its open metrics page, read-only, no login. The page has no worker
+    name and no pool address, so those come from this pool's own list of connected miners."""
+    rows = parse_metrics(http_text("http://%s:%d/metrics" % (ip, FORGE_PORT)))
+
+    def vals(name, **labels):
+        return [v for n, l, v in rows if n == name and all(l.get(k) == x for k, x in labels.items())]
+
+    def one(name, **labels):
+        return next(iter(vals(name, **labels)), None)
+
+    if one("chips_expected") is None or not vals("miner_state"):
+        raise ValueError("not a Braiins Forge")
+    t = time.time()
+    c = forge_cache.setdefault(ip, {"samples": collections.deque(maxlen=200), "sent": {}, "active": None})
+    hr = sum(vals("hashrate_hps")) / 1e12
+    c["samples"].append((t, hr))
+
+    def avg(seconds):
+        xs = [h for at, h in c["samples"] if t - at <= seconds]
+        return sum(xs) / len(xs)
+
+    # the pool in use is the one whose shares go up (at first: the one with the most)
+    sent = {l["pool"]: v for n, l, v in rows if n == "pool_submits" and l.get("type") == "accepted" and "pool" in l}
+    grew = [p for p, v in sent.items() if c["sent"] and v > c["sent"].get(p, 0)]
+    if grew:
+        c["active"] = max(grew, key=lambda p: sent[p] - c["sent"].get(p, 0))
+    elif c["active"] is None and any(sent.values()):
+        c["active"] = max(sent, key=sent.get)
+    c["sent"] = sent
+    with lock:
+        w = next((x for x in S["solo45"].get("workers") or [] if x.get("ip") == ip), None)
+        name = (w or {}).get("name") or (S["miners"].get(ip) or {}).get("name") or ip
+    freq, chips = one("frequency_hertz"), one("chips_expected")
+    chip_temps = [v for v in vals("chip_temperature_celsius") if -40 < v < 150]
+    built = next((l.get("built") or "" for n, l, v in rows if n == "application_version_details"), "")
+    mv = one("psu_voltage_volts", type="psu")
+    return {
+        "kind": "forge",
+        "name": name,
+        "model": "Braiins Forge Axe" if chips == 4 else "Braiins Forge",
+        "ths_now": hr,
+        "ths": avg(60),
+        "ths_long": avg(600),
+        "expected_ths": chips * BM1370_CORES * freq / 1e12 if freq else None,
+        "temp": max(chip_temps) if chip_temps else None,
+        "temp2": one("psu_temperature_celsius"),
+        "power": one("psu_power_watts", type="input"),
+        "fan": one("fan_speed_control"),
+        "fan_rpm": max(vals("fan_rpm"), default=None),
+        "best": (w or {}).get("best_ever"),
+        "best_session": None,
+        "accepted": int(sum(sent.values())),
+        "rejected": int(sum(vals("pool_submits", type="rejected"))),
+        "hw_errors": None,
+        "height": None,
+        "uptime": one("uptime_seconds"),
+        "pool": APP_NAME if w else "Pool %d" % (int(c["active"]) + 1) if c["active"] else "?",
+        "on_fallback": c["active"] not in (None, "0"),
+        "version": "v20" + built[:6] if len(built) >= 6 else None,
+        "asic": "BM1370",
+        "frequency": freq / 1e6 if freq else None,
+        "core_mv": mv * 1000 if mv else None,
+    }
+
+
 POLLERS = {"bitaxe": poll_bitaxe, "mara": poll_mara, "bitmain": poll_bitmain, "avalon": poll_avalon,
-           "braiins": poll_braiins, "thor": poll_thor}  # MARA, stock Bitmain and Avalon before Braiins: their APIs look alike
+           "braiins": poll_braiins, "thor": poll_thor, "forge": poll_forge}  # MARA, stock Bitmain and Avalon before Braiins: their APIs look alike
 
 
 def unreachable(e):
@@ -1761,7 +1841,7 @@ def miner_status(m, tip):
     if m.get("dead_domains") and m.get("domains"):
         return "warn", "%d of %d chip domains stopped" % (m["dead_domains"], len(m["domains"]))
     if m.get("temp") and ((m["kind"] in ("bitaxe", "thor") and m["temp"] >= 70) or
-                          (m["kind"] in ("braiins", "mara", "bitmain") and m["temp"] >= 85) or
+                          (m["kind"] in ("braiins", "mara", "bitmain", "forge") and m["temp"] >= 85) or
                           (m["kind"] == "avalon" and (m["temp"] >= (m.get("temp_target") or 90) + 5 or
                                                       (m.get("temp_max") or 0) >= 105))):
         return "warn", "Running hot"
@@ -1867,6 +1947,27 @@ def best_today():
     return {"date": S["daily"].get("date"), "since": S["daily"].get("since"), "miners": rows,
             "fleet": {"best": fleet_best, "at": fleet_at, "name": fleet_name,
                       "typical": fleet_hashes / 2 ** 32, "ratio": ratio, "tag": tag}}
+
+
+def note_day_shares(shares):
+    """Count Solo45's new shares toward the best of the day (lock held). It sees every share, so its miners' bests are
+    exact, also for a miner whose own readings this dashboard can't get."""
+    d = S["daily"]
+    if d.get("date") != local_now().strftime("%Y-%m-%d"):
+        return
+    for sh in shares:
+        if sh.get("rejected") or not sh.get("worker") or not sh.get("share") or (sh.get("t") or 0) < d.get("since", 0):
+            continue
+        rec = d["miners"].setdefault(sh["worker"], {"best": 0, "at": None, "hashes": 0.0})
+        if sh["share"] > rec["best"]:
+            rec["best"], rec["at"] = sh["share"], sh["t"]
+
+
+def day_from_round():
+    """At the start: today's shares kept in the best-share round also count for today, so a miner that wasn't on the
+    day's list yet doesn't start it at nothing."""
+    note_day_shares([{"worker": n, "share": d.get("best"), "t": d.get("at")}
+                     for n, d in (S["round"].get("miners") or {}).items() if isinstance(d, dict)])
 
 
 def note_round_shares(shares):
@@ -3232,6 +3333,7 @@ def main():
             S["miners"].setdefault(ip, {"ip": ip, "fails": 0, "first_seen": time.time(), "last_ok": last_ok})
     if "since" not in S["daily"]:
         S["daily"] = {}  # an early version without a start time: start today's board fresh
+    day_from_round()
     saved = load_json(BLOCKS_PATH, [])
     have_log = os.path.exists(CFG["bitcoin_log"])  # only when the node's folder is mounted (not in the Umbrel app)
     if have_log:

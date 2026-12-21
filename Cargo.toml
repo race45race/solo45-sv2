@@ -1,6 +1,6 @@
 [package]
 name = "solo45-sv2"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 rust-version = "1.88"  # the Stratum V2 and IPC crates need 1.88 or newer (the Docker build uses 1.100)
 description = "Solo45SV2: a fast solo Bitcoin mining pool with Stratum V2 (and V1)"
