@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Solo45 Weekly report</title>
+<link rel="icon" href="logo-mark.png" type="image/png">
+<meta name="theme-color" content="#0d1014">
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --panel-2: #f0f2f5; --line: #e2e5ea;
+  --text: #16191d; --muted: #646b75; --faint: #9aa1ab;
+  --accent: #e8850c; --solo45: #0b8fa8; --ok: #1f9d55; --bad: #c8372d;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d1014; --panel: #151a20; --panel-2: #1b2129; --line: #252c35;
+    --text: #e7ebf0; --muted: #98a2ae; --faint: #5f6873;
+    --accent: #f7931a; --solo45: #3cc3dc; --ok: #3fbf74; --bad: #ff7a6e;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+.wrap { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; }
+header { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin-bottom: 16px; }
+header h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
+header a { color: var(--muted); text-decoration: none; font-size: 13px; margin-left: auto; }
+header a:hover { color: var(--text); }
+select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font: inherit; max-width: 100%; }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px; min-width: 0; margin-bottom: 12px; }
+.card h2 { font-size: 15px; margin: 0 0 4px; font-weight: 650; }
+.card .note { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
+.tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+.tile .t { color: var(--muted); font-size: 13px; }
+.tile .v { font-size: 25px; font-weight: 700; letter-spacing: -.02em; line-height: 1.25; }
+.tile .s { color: var(--muted); font-size: 12.5px; }
+.days { display: grid; gap: 9px; }
+.day { display: grid; grid-template-columns: 62px 1fr 86px 150px; gap: 10px; align-items: center; font-size: 13px; }
+.day .track { height: 12px; background: var(--panel-2); border-radius: 6px; overflow: hidden; }
+.day .fill { display: block; height: 100%; background: var(--solo45); border-radius: 0 4px 4px 0; min-width: 2px; }
+.day .r { text-align: right; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: right; padding: 8px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; font-size: 12.5px; }
+th:first-child, td:first-child { text-align: left; }
+tr:last-child td { border-bottom: 0; }
+td:first-child { font-weight: 650; }
+.warn { color: var(--accent); } .bad { color: var(--bad); }
+@media (max-width: 760px) {
+  .tiles { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .tile { padding: 12px 13px; } .tile .v { font-size: 20px; }
+  .day { grid-template-columns: 48px 1fr 70px; }
+  .day .b { display: none; }
+  thead { display: none; }
+  table, tbody { display: block; }
+  tr { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  tr:last-child { border-bottom: 0; }
+  td { display: block; border: 0; padding: 0; text-align: left; font-size: 13.5px; }
+  td:first-child { grid-column: 1 / -1; font-size: 15px; }
+  td:not(:first-child)::before { content: attr(data-l); display: block; color: var(--muted); font: 11.5px system-ui, sans-serif; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>📊 Weekly report</h1>
+    <select id="pick" aria-label="Which week"></select>
+    <a href="./">← Back to the dashboard</a>
+  </header>
+  <div class="tiles" id="tiles"></div>
+  <section class="card">
+    <h2>Day by day</h2>
+    <p class="note" id="dayNote">The fleet's average hashrate each day, with that day's best share.</p>
+    <div class="days" id="days"></div>
+  </section>
+  <section class="card">
+    <h2>Each miner</h2>
+    <p class="note">Averages count offline time as zero. Rejects show from 50 shares on. Restarts are counted from the miner's own uptime clock.</p>
+    <table>
+      <thead><tr><th>Miner</th><th>Hashrate</th><th>Online</th><th>Best share</th><th>Shares</th><th>Rejected</th><th>Power</th><th>J/TH</th><th>Energy</th><th>Cost</th><th>Restarts</th></tr></thead>
+      <tbody id="miners"></tbody>
+    </table>
+  </section>
+  <p class="muted" id="foot"></p>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const fmtDiff = v => { if (!v) return "–"; const u = ["", " K", " M", " G", " T", " P"]; let i = 0; while (v >= 1000 && i < u.length - 1) { v /= 1000; i++; } return v.toFixed(i ? (v >= 100 ? 0 : v >= 10 ? 1 : 2) : 0) + u[i]; };
+const fmtTH = v => v == null ? "–" : v >= 100 ? v.toFixed(0) + " TH/s" : v >= 10 ? v.toFixed(1) + " TH/s" : v.toFixed(2) + " TH/s";
+const fmtPct = v => v == null ? "–" : v >= 99.95 ? "100%" : v.toFixed(1) + "%";
+const date = (iso, o) => new Date(iso + "T12:00:00").toLocaleDateString([], o || {month: "short", day: "numeric"});
+let weeks = [], cur = 0;
+
+function change(a, b, lowGood) {   // against the week before it
+  if (!a || !b) return "";
+  const p = (a / b - 1) * 100;
+  if (Math.abs(p) < 0.5) return "same as the week before";
+  return `<span style="color:var(${lowGood == null ? "--muted" : (p < 0) === lowGood ? "--ok" : "--accent"})">${p > 0 ? "+" : "−"}${Math.abs(p).toFixed(0)}%</span> on the week before`;
+}
+
+function render() {
+  const w = weeks[cur], prev = weeks[cur + 1];
+  if (!w) { $("tiles").innerHTML = '<div class="tile"><div class="t">No numbers yet. The first ones appear within a minute.</div></div>'; return; }
+  const f = w.fleet, c = w.currency || "$", full = prev && w.days >= 6 && prev.days >= 6;
+  const perDay = w.days > 0 ? f.cost / w.days : 0;
+  $("tiles").innerHTML = [
+    ["Average hashrate", fmtTH(f.ths), full ? change(f.ths, prev.fleet.ths) : `${w.miners.length} miners`],
+    ["Best share", fmtDiff(f.best), f.best ? esc(f.best_miner) : ""],
+    ["Power bill", c + f.cost.toFixed(2), `${f.kwh.toFixed(0)} kWh · ${c}${perDay.toFixed(2)} a day`],
+    ["Efficiency", f.jth ? f.jth.toFixed(1) + " J/TH" : "–", full ? change(f.jth, prev.fleet.jth, true) : `${Math.round(f.watts).toLocaleString()} W on average`],
+    ["Shares accepted", f.acc.toLocaleString(), f.acc + f.rej >= 50 ? `${(100 * f.rej / (f.acc + f.rej)).toFixed(3)}% rejected` : ""],
+    ["Online", fmtPct(f.online), "all miners together"],
+    ["Restarts", f.restarts == null ? "–" : String(f.restarts), f.restarts == null ? "counted from the next report" : "all miners together"],
+    ["Blocks found", String(f.blocks), f.blocks ? "🎉" : "none yet"],
+  ].map(([t, v, s]) => `<div class="tile"><div class="t">${t}</div><div class="v num">${v}</div><div class="s">${s}</div></div>`).join("");
+
+  const top = Math.max(...w.by_day.map(d => d.ths || 0), 1);
+  $("days").innerHTML = w.by_day.map(d => `<div class="day" title="${date(d.date)}: ${d.ths == null ? "no numbers" : fmtTH(d.ths)}, best share ${fmtDiff(d.best)}">
+    <span class="muted">${date(d.date, {weekday: "short", day: "numeric"})}</span>
+    <span class="track">${d.ths ? `<span class="fill" style="width:${(d.ths / top * 100).toFixed(1)}%"></span>` : ""}</span>
+    <span class="r num">${fmtTH(d.ths)}</span>
+    <span class="r muted b">best <span class="num">${fmtDiff(d.best)}</span></span></div>`).join("") || '<div class="muted">No days yet.</div>';
+
+  $("miners").innerHTML = w.miners.map(m => {
+    const td = (l, v, cl) => `<td data-l="${l}" class="num${cl ? " " + cl : ""}">${v}</td>`;
+    return `<tr><td>${esc(m.name)}</td>` +
+      td("Hashrate", fmtTH(m.ths)) +
+      td("Online", fmtPct(m.online), m.online < 90 ? "bad" : m.online < 98 ? "warn" : "") +
+      td("Best share", fmtDiff(m.best)) +
+      td("Shares", m.acc.toLocaleString()) +
+      td("Rejected", m.rej_pct == null ? "–" : m.rej_pct.toFixed(2) + "%", m.rej_pct >= 3 ? "bad" : m.rej_pct >= 1 ? "warn" : "") +
+      td("Power", m.watts ? Math.round(m.watts).toLocaleString() + " W" : "–") +
+      td("J/TH", m.jth ? m.jth.toFixed(1) : "–") +
+      td("Energy", m.kwh ? m.kwh.toFixed(m.kwh < 10 ? 1 : 0) + " kWh" : "–") +
+      td("Cost", m.kwh ? c + m.cost.toFixed(2) : "–") +
+      td("Restarts", m.restarts == null ? "–" : m.restarts, m.restarts >= 5 ? "warn" : "") + "</tr>";
+  }).join("");
+  $("foot").textContent = `Electricity at ${c}${w.kwh_price} per kWh. ${cur === 0 ? "This week is still running: a new one starts Sunday at 9 AM, and this one is kept." : ""}`;
+}
+
+async function load() {
+  try {
+    const r = await fetch("api/week", {cache: "no-store"});
+    if (!r.ok) return;
+    const d = await r.json();
+    weeks = [d.now, ...d.past].filter(w => w && w.miners.length);
+    $("pick").innerHTML = weeks.map((w, i) => `<option value="${i}">${i === 0 && d.now.miners.length ? "This week so far" : "Week"}: ${date(w.from)} – ${date(w.to)}</option>`).join("");
+    if (cur >= weeks.length) cur = 0;
+    $("pick").value = cur;
+    render();
+  } catch (e) {}
+}
+$("pick").onchange = e => { cur = +e.target.value; render(); };
+load();
+setInterval(load, 60000);
+</script>
+<script src="collapse.js"></script>
+</body>
+</html>

@@ -54,6 +54,7 @@ EVER_ADD_PATH = os.path.join(DATA, "best_ever_add.json")  # records from another
 ROUND_PATH = os.path.join(DATA, "best_round.json")  # each miner's best share since the owner last pressed Refresh
 NTFY_TOKEN_PATH = os.path.join(DATA, "ntfy_token")  # only for a password-protected ntfy server
 WEEK_PATH = os.path.join(DATA, "week.json")  # this week's numbers for the Sunday report
+WEEKS_PATH = os.path.join(DATA, "week_history.json")  # the finished weeks, for the report page
 PAYOUTS_PATH = os.path.join(DATA, "payouts.json")  # payments the watched addresses received (looked up, opt-in)
 
 CFG = {
@@ -128,6 +129,7 @@ S = {
     "shares": collections.deque(maxlen=200),  # live share feed from Solo45, oldest first
     "daily": {},         # {"date", "miners": {name: {"best", "at", "hashes"}}}: best share today
     "round": {},         # {"since", "miners": {name: {"best", "at"}}}: best share since the last Refresh
+    "weeks": [],         # finished weekly reports, oldest first
     "best_history": [],  # one entry per finished day: {"date", "best", "name", "typical", "miners"}
     "ever": {},          # name -> the highest best share seen for that miner, ever
     "work": {},          # {"month", "hashes", "since", "prev"}: fleet hashes this month
@@ -2408,6 +2410,9 @@ def track_week(miners, now):
     w = S["week"]
     if not w.get("start"):
         w.update({"start": now, "miners": {}})
+    days = w.setdefault("days", {})
+    day = days.setdefault(local_at(now).strftime("%Y-%m-%d"), {"n": 0, "ths": 0.0, "wh": 0.0})
+    day["n"] += 1
     for m in miners:
         name = m.get("name")
         if not name or m.get("resting"):
@@ -2418,6 +2423,12 @@ def track_week(miners, now):
             r["up"] += 1
             r["ths"] += m.get("ths") or 0
             r["wh"] += (m.get("power") or 0) * WEEK_SAMPLE_S / 3600
+            day["ths"] += m.get("ths") or 0
+            day["wh"] += (m.get("power") or 0) * WEEK_SAMPLE_S / 3600
+            clock = m.get("uptime")  # the miner's own uptime clock: it went back = the miner restarted
+            if isinstance(clock, (int, float)):
+                r["starts"] = (r.get("starts") or 0) + (1 if clock < (r.get("clock") or 0) - 5 else 0)
+                r["clock"] = clock
         acc, rej = m.get("accepted"), m.get("rejected")
         if isinstance(acc, (int, float)) and isinstance(rej, (int, float)) and m.get("status") != "offline":
             last = r["last"]
@@ -2437,41 +2448,89 @@ def local_at(t):
         return datetime.fromtimestamp(t).astimezone()
 
 
-def week_report(now):
-    """(title, message) for the week so far (lock held)."""
+WEEKS_KEPT = 26  # finished weeks kept for the report page: half a year
+
+
+def week_data(now):
+    """The week so far as plain numbers, for the weekly alert and the report page (lock held)."""
     w = S["week"]
     start = w.get("start") or now
     first = local_at(start).strftime("%Y-%m-%d")
-    bests = {}  # name -> best share this week: each finished day's records, then today's
+    price = CFG["kwh_price"]
+    bests, day_best = {}, {}  # name -> best share this week: each finished day's records, then today's
     for h in S["best_history"]:
         if isinstance(h, dict) and str(h.get("date") or "") >= first:
             for name, v in (h.get("miners") or {}).items():
-                if isinstance(v, (int, float)) and v > bests.get(name, 0):
-                    bests[name] = v
+                if isinstance(v, (int, float)):
+                    bests[name] = max(v, bests.get(name, 0))
+                    day_best[h["date"]] = max(v, day_best.get(h["date"], 0))
+    today = local_at(now).strftime("%Y-%m-%d")
     for name, d in merged_daily().items():
-        if (d.get("best") or 0) > bests.get(name, 0):
-            bests[name] = d["best"]
-    rows, tot_ths, tot_wh = [], 0.0, 0.0
+        v = d.get("best") or 0
+        bests[name] = max(v, bests.get(name, 0))
+        day_best[today] = max(v, day_best.get(today, 0))
+    miners = []
+    samples = max([r["n"] for r in w.get("miners", {}).values()] or [0])
+    ths = wh = up = seen = acc = rej = 0.0
+    restarts = None
     for name, r in w.get("miners", {}).items():
-        if not r["n"] or not r["up"]:
+        if not r["n"]:
             continue
-        ths, cost = r["ths"] / r["n"], r["wh"] / 1000 * CFG["kwh_price"]
-        tot_ths += ths
-        tot_wh += r["wh"]
+        ths += r["ths"]
+        wh += r["wh"]
+        up += r["up"]
+        seen += r["n"]
+        acc += r["acc"]
+        rej += r["rej"]
+        if r.get("starts") is not None:
+            restarts = (restarts or 0) + r["starts"]
+        if not r["up"]:
+            continue
         shares = r["acc"] + r["rej"]
-        rows.append((ths, "%s: %s, online %d%%%s, best %s, %s%.2f" % (
-            name, ("%.0f TH/s" % ths) if ths >= 10 else ("%.2f TH/s" % ths), round(100 * r["up"] / r["n"]),
-            (", %.2f%% rejected" % (100 * r["rej"] / shares)) if shares >= 50 else "",
-            fmt_diff(bests[name]) if bests.get(name) else "-", CFG["currency"], cost)))
-    rows.sort(key=lambda x: -x[0])
-    days = (now - start) / 86400
-    top = max(bests.items(), key=lambda kv: kv[1]) if bests else None
-    found = [f for f in S["found"] if isinstance(f, dict) and (f.get("t") or 0) / 1000 >= start]
-    lines = ["%s to %s (%.1f days)" % (local_at(start).strftime("%a %b %d"), local_at(now).strftime("%a %b %d"), days),
-             "Fleet: %.0f TH/s on average, %.0f kWh, %s%.2f" % (tot_ths, tot_wh / 1000, CFG["currency"], tot_wh / 1000 * CFG["kwh_price"]),
-             "Best share: %s (%s)" % (fmt_diff(top[1]), top[0]) if top else "Best share: -",
-             "Blocks found: %d" % len(found), ""] + [r[1] for r in rows]
+        miners.append({
+            "name": name, "ths": round(r["ths"] / r["n"], 3), "online": round(100 * r["up"] / r["n"], 2),
+            "acc": int(r["acc"]), "rej": int(r["rej"]), "rej_pct": round(100 * r["rej"] / shares, 3) if shares >= 50 else None,
+            "best": bests.get(name) or 0, "watts": round(r["wh"] * 3600 / WEEK_SAMPLE_S / r["up"], 1),
+            "jth": round(r["wh"] * 3600 / WEEK_SAMPLE_S / r["ths"], 2) if r["ths"] and r["wh"] else None,
+            "kwh": round(r["wh"] / 1000, 3), "cost": round(r["wh"] / 1000 * price, 4), "restarts": r.get("starts")})
+    miners.sort(key=lambda m: -m["ths"])
+    top = max(bests.items(), key=lambda kv: kv[1]) if bests else ("", 0)
+    days = w.get("days") if isinstance(w.get("days"), dict) else {}
+    by_day = [{"date": d, "ths": round(days[d]["ths"] / days[d]["n"], 2) if days.get(d, {}).get("n") else None,
+               "kwh": round(days[d]["wh"] / 1000, 2) if d in days else None, "best": day_best.get(d, 0)}
+              for d in sorted(set(days) | set(day_best))]
+    return {
+        "start": int(start), "end": int(now), "from": first, "to": today, "days": round((now - start) / 86400, 2),
+        "currency": CFG["currency"], "kwh_price": price, "miners": miners, "by_day": by_day,
+        "fleet": {
+            # a miner that joined halfway counts for the time it was there
+            "ths": round(ths / samples, 2) if samples else 0, "watts": round(wh * 3600 / WEEK_SAMPLE_S / samples, 1) if samples else 0,
+            "jth": round(wh * 3600 / WEEK_SAMPLE_S / ths, 2) if ths and wh else None,
+            "kwh": round(wh / 1000, 2), "cost": round(wh / 1000 * price, 4),
+            "online": round(100 * up / seen, 2) if seen else None, "acc": int(acc), "rej": int(rej), "restarts": restarts,
+            "best": top[1], "best_miner": top[0],
+            "blocks": len([f for f in S["found"] if isinstance(f, dict) and (f.get("t") or 0) / 1000 >= start])}}
+
+
+def week_report(now):
+    """(title, message) for the week so far (lock held)."""
+    d = week_data(now)
+    f, cur = d["fleet"], d["currency"]
+    rows = ["%s: %s, online %d%%%s, best %s, %s%.2f" % (
+        m["name"], ("%.0f TH/s" % m["ths"]) if m["ths"] >= 10 else ("%.2f TH/s" % m["ths"]), round(m["online"]),
+        (", %.2f%% rejected" % m["rej_pct"]) if m["rej_pct"] is not None else "",
+        fmt_diff(m["best"]) if m["best"] else "-", cur, m["cost"]) for m in d["miners"]]
+    lines = ["%s to %s (%.1f days)" % (local_at(d["start"]).strftime("%a %b %d"), local_at(now).strftime("%a %b %d"), d["days"]),
+             "Fleet: %.0f TH/s on average, %.0f kWh, %s%.2f" % (f["ths"], f["kwh"], cur, f["cost"]),
+             "Best share: %s (%s)" % (fmt_diff(f["best"]), f["best_miner"]) if f["best"] else "Best share: -",
+             "Blocks found: %d" % f["blocks"], ""] + rows
     return APP_NAME + " weekly report", "\n".join(lines)
+
+
+def week_pages():
+    """GET /api/week: this week so far and the finished ones, newest first."""
+    with lock:
+        return {"now": week_data(time.time()), "past": list(reversed(S["weeks"]))}
 
 
 def maybe_send_week(now):
@@ -2488,11 +2547,16 @@ def maybe_send_week(now):
             w["sent"] = key
             return
         title, body = week_report(now)
+        finished = week_data(now)
     send_alert("weekly", title, body, 3, "bar_chart")
     with lock:
+        S["weeks"].append(finished)
+        del S["weeks"][:-WEEKS_KEPT]
+        weeks = list(S["weeks"])
         S["week"] = {"start": now, "miners": {}, "sent": key}
         week = json.loads(json.dumps(S["week"]))
     try:
+        save_json(WEEKS_PATH, weeks)
         save_json(WEEK_PATH, week)
     except OSError:
         pass
@@ -3113,7 +3177,7 @@ MANIFEST = json.dumps({  # lets phones add the dashboard to the home screen as a
 }).encode()
 
 
-PRIVATE_READS = ("/api/state", "/api/shares", "/events")
+PRIVATE_READS = ("/api/state", "/api/shares", "/api/week", "/events")
 refused_at = {}  # ip -> when a refusal from it was last logged
 
 
@@ -3140,6 +3204,11 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/odds", "/odds.html"):
             with open(os.path.join(BASE, "odds.html"), "rb") as f:
                 return self.send(200, named_page(f.read()), "text/html; charset=utf-8")
+        if path in ("/week", "/week.html"):
+            with open(os.path.join(BASE, "week.html"), "rb") as f:
+                return self.send(200, named_page(f.read()), "text/html; charset=utf-8")
+        if path == "/api/week":
+            return self.send(200, json.dumps(week_pages()).encode(), "application/json")
         if path in ("/", "/index.html"):
             with open(INDEX, "rb") as f:
                 self.send(200, named_page(f.read()), "text/html; charset=utf-8")
@@ -3327,6 +3396,9 @@ def main():
     S["week"] = load_json(WEEK_PATH, {})
     if not isinstance(S["week"], dict) or not isinstance(S["week"].get("miners", {}), dict):
         S["week"] = {}
+    _weeks = load_json(WEEKS_PATH, [])
+    S["weeks"] = [w for w in _weeks if isinstance(w, dict) and isinstance(w.get("miners"), list)
+                  and isinstance(w.get("fleet"), dict)][-WEEKS_KEPT:] if isinstance(_weeks, list) else []
     S["temps"] = load_json(TEMPS_PATH, {})
     for ip, last_ok in load_json(KNOWN_PATH, {}).items():
         if isinstance(last_ok, (int, float)) and time.time() - last_ok < STALE_MINER_S:

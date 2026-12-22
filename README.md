@@ -75,7 +75,7 @@ docker run -d --name solo45-sv2 -p 3347:3347 -p 34255:34255 -v $PWD/data:/data \
   -e SOLO45_DATA_DIR=/data -e SOLO45_WEB_PORT=8347 -e SOLO45_SV2_PORT=34255 \
   -e BITCOIN_RPC_URL=http://<node>:8332/ -e BITCOIN_RPC_USER=<user> -e BITCOIN_RPC_PASS=<pass> \
   -e BITCOIN_ZMQ_HASHBLOCK=tcp://<node>:28332 \
-  ghcr.io/race45race/solo45-sv2:v0.1.7
+  ghcr.io/race45race/solo45-sv2:v0.1.8
 ```
 
 For IPC templates, start Bitcoin Core 32+ as `bitcoin-node -ipcbind=unix` (or `bitcoin -m node -ipcbind=unix`), mount

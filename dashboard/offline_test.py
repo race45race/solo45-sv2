@@ -420,6 +420,46 @@ _wk_ok = (_w["AxeA"]["n"] == 4 and _w["AxeA"]["up"] == 4 and _w["AxeA"]["acc"] =
           and _w["AxeB"]["up"] == 1 and "Rest" not in _w and "AxeA: 1.80 TH/s, online 100%" in _body
           and "best 500.00 M" in _body and "AxeB" in _body and "weekly report" in _title)
 check("weekly report: samples, restarts, resting miners left out, best share of the week", _wk_ok, "(%r)" % _body[:300])
+# the report page: per-day numbers, restarts, a miner that joined late, the finished weeks
+server.S["week"], server.S["weeks"] = {}, []
+_pm = [{"name": "One", "status": "ok", "ths": 2.0, "power": 40, "accepted": 10, "rejected": 0, "uptime": 1000}]
+with server.lock:
+    _keep = server.S["best_history"]
+    server.S["best_history"] = [{"date": server.local_at(_t0).strftime("%Y-%m-%d"), "miners": {"One": 7e8, "Two": 9e8}}]
+    for _i in range(4):
+        _pm[0]["uptime"] = 5 if _i == 2 else 1000 + 30 * _i if _i < 2 else 35  # one restart
+        if _i == 2:
+            _pm.append({"name": "Two", "status": "ok", "ths": 4.0, "power": 60, "accepted": 0, "rejected": 0, "uptime": 9})
+        server.track_week(_pm, _t0 + 30 * _i)
+    _d = server.week_data(_t0 + 2 * 86400)
+_pg_ok = (_d["fleet"]["ths"] == 4.0 and _d["fleet"]["watts"] == 70.0 and _d["fleet"]["jth"] == 17.5 and _d["fleet"]["restarts"] == 1
+          and [m["name"] for m in _d["miners"]] == ["Two", "One"] and _d["miners"][1]["jth"] == 20.0 and _d["miners"][0]["watts"] == 60.0
+          and _d["miners"][1]["rej_pct"] is None and _d["fleet"]["best_miner"] == "Two" and _d["by_day"][0]["best"] == 9e8
+          and abs(sum(x["kwh"] or 0 for x in _d["by_day"]) - _d["fleet"]["kwh"]) < 0.02)
+check("weekly report page: fleet average, efficiency, restarts, a late miner, day by day", _pg_ok, "(%r)" % _d)
+with server.lock:  # a week written by an older version has none of the new fields
+    server.S["week"] = {"start": _t0, "miners": {"Old": {"n": 10, "up": 10, "ths": 20.0, "wh": 2.5, "acc": 60, "rej": 3, "last": None}}}
+    _d = server.week_data(_t0 + 86400)
+    server.track_week([{"name": "Old", "status": "ok", "ths": 2.0, "power": 30, "accepted": 5, "rejected": 0, "uptime": 50}], _t0 + 86430)
+_old_ok = (_d["fleet"]["ths"] == 2.0 and _d["fleet"]["restarts"] is None and _d["miners"][0]["rej_pct"] == round(300 / 63, 3)
+           and server.S["week"]["miners"]["Old"]["starts"] == 0)
+check("weekly report page: a week started by an older version keeps working", _old_ok, "(%r)" % _d)
+_ln, _sa, _sj, _files = server.local_now, server.send_alert, server.save_json, {}
+server.local_now = lambda: server.datetime(2026, 12, 27, 9, 1)  # a Sunday
+server.send_alert = lambda *a, **k: None
+server.save_json = lambda p, d: _files.__setitem__(os.path.basename(p), json.loads(json.dumps(d)))
+try:
+    for _i in range(30):  # 30 Sundays: only the newest 26 stay
+        server.S["week"] = {"start": _t0 + _i, "miners": {"Old": {"n": 1, "up": 1, "ths": 2.0, "wh": 0.2, "acc": 1, "rej": 0, "last": None}}}
+        server.maybe_send_week(_t0 + 2 * 86400)
+    server.maybe_send_week(_t0 + 2 * 86400)  # again the same Sunday: nothing
+finally:
+    server.local_now, server.send_alert, server.save_json = _ln, _sa, _sj
+_p = server.week_pages()["past"]
+check("weekly report page: finished weeks are kept, newest first, 26 at most",
+      len(_p) == 26 and _p[0]["start"] == int(_t0 + 29) and len(_files.get("week_history.json", [])) == 26
+      and _files["week.json"]["miners"] == {}, "(%d)" % len(_p))
+server.S["best_history"] = _keep
 _oc = [server.other_coin({"user": "bitcoincash:qpsjfuc0kk2rl87psshthfn8c4p8kml0lczcghr586.Bx"}),
        server.other_coin({"user": "qpsjfuc0kk2rl87psshthfn8c4p8kml0lczcghr586"}),
        server.other_coin({"user": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4.Bx", "netdiff": 1.3e14}),
@@ -547,7 +587,7 @@ try:
 finally:
     server.on_new_tip, server.time.sleep = real_tip, real_sleep
 check("a node error on a new block retries and keeps the block feed up", retried and survived)
-pages = [open(os.path.join(server.BASE, n), encoding="utf-8").read() for n in ("index.html", "odds.html")]
+pages = [open(os.path.join(server.BASE, n), encoding="utf-8").read() for n in ("index.html", "odds.html", "week.html")]
 check("both pages load the collapse tabs", all('src="collapse.js"' in p for p in pages)
       and os.path.exists(os.path.join(server.STATIC_DIR, "collapse.js")))
 if platform.system() == "Linux":
