@@ -500,10 +500,12 @@ impl Worker {
         let mut version = versions[0];
         let mut header = job.header(&coinbase, version, ntime, nonce);
         let mut h = sha256d(&header);
-        if versions[1] != version && hash_diff(&h) < required * (1.0 - 1e-9) && !hash_meets(&h, &job.target) {
-            version = versions[1];
-            header = job.header(&coinbase, version, ntime, nonce);
-            h = sha256d(&header);
+        if versions[1] != version {
+            let other = job.header(&coinbase, versions[1], ntime, nonce);
+            let oh = sha256d(&other);
+            if second_reading(&h, &oh, required, &job.target) {
+                (version, header, h) = (versions[1], other, oh);
+            }
         }
         let key = (self.en1.n, en2, ntime, nonce, version);
         if job.seen.lock().contains(&key) {
@@ -618,9 +620,40 @@ fn rolled_versions(version: u32, vmask: u32, bits: u32) -> [u32; 2] {
     [(version & !vmask) | bits, (version & !VERSION_MASK) | bits]
 }
 
+/// Which of the two did the miner hash? The first one, unless it is no block and the second one is, or it misses the
+/// share target.
+fn second_reading(first: &[u8; 32], second: &[u8; 32], required: f64, target: &[u8; 32]) -> bool {
+    !hash_meets(first, target) && (hash_meets(second, target) || hash_diff(first) < required * (1.0 - 1e-9))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_under_either_version_reading() {
+        let mut target = [0u8; 32]; // written with the highest byte first, the hashes the other way round
+        target[7] = 1;
+        let (mut block, mut share, bad) = ([0u8; 32], [0u8; 32], [0xffu8; 32]);
+        block[23] = 1;
+        share[26] = 1;
+        let required = hash_diff(&share) / 2.0;
+        let second = |a: &[u8; 32], b: &[u8; 32]| second_reading(a, b, required, &target);
+        assert!(hash_meets(&block, &target) && !hash_meets(&share, &target));
+        assert!(second(&share, &block), "a good share, but the other reading is a block");
+        assert!(
+            !second(&block, &block) && !second(&block, &share),
+            "the first one is a block"
+        );
+        assert!(
+            second(&bad, &share) && second(&bad, &block),
+            "the first one misses the share target"
+        );
+        assert!(
+            !second(&share, &bad) && !second(&share, &share),
+            "the first one is a good share"
+        );
+    }
 
     #[test]
     fn version_a_miner_hashed() {

@@ -41,6 +41,8 @@ pub const SUBMIT_IDLE_S: f64 = 30.0;
 /// At start, a saved block that was never answered waits for the node's block count: asked again this often.
 pub const RESUME_RETRY_S: f64 = 5.0;
 pub const MAX_JOBS: usize = 40;
+/// Payout addresses the node was asked about -> their scripts (None: not valid), and their order of arrival.
+type SpkCache = (HashMap<String, Option<Vec<u8>>>, VecDeque<String>);
 
 /// Stand-in payout script for block checks before any payout address is known.
 fn check_spk() -> Vec<u8> {
@@ -335,6 +337,8 @@ struct Sv2Checks {
 const SV2_NEW_FORM_S: f64 = 10.0;
 /// This many refusals in a row of what only Stratum V2 miners get: their work is worthless, the port closes for a while.
 const SV2_REFUSALS: u32 = 2;
+/// How long a refused Stratum V2 block waits for the node's answer on the V1 one for the same height.
+const V1_ANSWER: Duration = Duration::from_secs(10);
 
 impl Sv2Checks {
     fn due(&mut self, job: &Job, form: &(bool, Vec<u8>), every_s: f64, now: f64) -> bool {
@@ -374,6 +378,24 @@ impl Sv2Checks {
         }
         self.refused.clear();
         true
+    }
+}
+
+/// Did the node pass the V1 block for this height? Both kinds are checked at the same time, so a Stratum V2 answer can be
+/// the first one: then V1's gets `wait` to come in. False when it was refused, or there is no answer to go by.
+async fn v1_passed(stats: &Mutex<Stats>, height: u64, wait: Duration) -> bool {
+    let end = Instant::now() + wait;
+    loop {
+        {
+            let s = stats.lock();
+            if s.proposal["height"].as_u64().is_some_and(|h| h >= height) {
+                return s.proposal["height"] == json!(height) && s.proposal["ok"] == json!(true);
+            }
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -703,7 +725,7 @@ pub struct Pool {
     wire_change: tokio::sync::Mutex<()>,
     job_seq: AtomicU64,
     worker_seq: AtomicU64,
-    spk_cache: Mutex<(HashMap<String, Option<Vec<u8>>>, VecDeque<String>)>,
+    spk_cache: Mutex<SpkCache>,
     default: RwLock<(String, Option<Vec<u8>>)>,
     conns: Mutex<HashMap<IpAddr, usize>>,
     pub workers: Mutex<HashMap<u64, WorkerHandle>>,
@@ -1721,7 +1743,7 @@ impl Pool {
                 return; // a newer block arrived meanwhile; its work gets checked
             }
             let (ok, ms) = (res.is_null(), t0.elapsed().as_millis() as u64);
-            let (v1_ok, own_line) = {
+            let own_line = {
                 let mut s = me.stats.lock();
                 let own_line = s.routine.check(kind, job.tx_data.is_empty(), ok, ms);
                 if let Some(r) = s.recent_for(job.height) {
@@ -1729,11 +1751,9 @@ impl Pool {
                 }
                 s.sv2_proposal =
                     json!({"ok": ok, "result": res, "height": job.height, "at": now_f(), "channel": kind, "ms": ms});
-                (
-                    s.proposal["ok"] == json!(true) && s.proposal["height"] == json!(job.height),
-                    own_line,
-                )
+                own_line
             };
+            let v1_ok = ok || v1_passed(&me.stats, job.height, V1_ANSWER).await;
             let pause = me.sv2_check.lock().verdict(form, ok, v1_ok);
             if ok {
                 if own_line {
@@ -1793,6 +1813,7 @@ impl Pool {
 
     /// Save, then submit a found block: tries again for as long as the node can't be reached or is starting (see
     /// SUBMIT_TRIES); the node's own verdict ends it. A "duplicate" is checked against the node's chain.
+    #[allow(clippy::too_many_arguments)]
     pub async fn found_block(
         self: Arc<Self>,
         worker: String,
@@ -2001,12 +2022,12 @@ impl Pool {
                     now.push(ip);
                     continue;
                 }
-                match tokio::net::lookup_host(format!("{}:0", r)).await {
-                    Ok(addrs) => now.extend(addrs.filter_map(|a| match a.ip() {
+                // (an error: it isn't running right now, so there is nothing to let in)
+                if let Ok(addrs) = tokio::net::lookup_host(format!("{}:0", r)).await {
+                    now.extend(addrs.filter_map(|a| match a.ip() {
                         std::net::IpAddr::V4(v) => Some(v),
                         _ => None,
-                    })),
-                    Err(_) => {} // not running right now: nothing to let in
+                    }));
                 }
             }
             now.sort();
@@ -2090,10 +2111,10 @@ impl Pool {
             let hash = v["hash"].as_str().unwrap_or("").to_string();
             let hex = v["hex"].as_str().unwrap_or("").to_string();
             let mut record = v.clone();
-            record.as_object_mut().map(|o| {
+            if let Some(o) = record.as_object_mut() {
                 o.remove("hex");
                 o.remove("result");
-            });
+            }
             if height + 1 >= tip && height <= tip + 1 {
                 log!("CRITICAL", "block {} at height {} was saved but never answered (Core stopped while sending it): sending it again", hash, height);
                 tokio::spawn(self.clone().submit_and_record(record, hex, true));
@@ -3603,6 +3624,25 @@ mod tests {
         assert!(!c.verdict(a.clone(), false, false), "V1 refused too: not counted");
         assert!(c.verdict(a.clone(), false, true), "twice in a row");
         assert!(!c.verdict(a, false, true), "then the count starts again");
+    }
+
+    #[tokio::test]
+    async fn a_refused_sv2_block_waits_for_the_v1_answer() {
+        let stats = Arc::new(Mutex::new(Stats::default()));
+        stats.lock().proposal = json!({"ok": true, "height": 99});
+        let wait = Duration::from_millis(50);
+        assert!(!v1_passed(&stats, 100, wait).await, "no answer for this height came");
+        let wait = Duration::from_secs(5);
+        let late = stats.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            late.lock().proposal = json!({"ok": true, "height": 100});
+        });
+        assert!(v1_passed(&stats, 100, wait).await, "it came a little later");
+        stats.lock().proposal = json!({"ok": false, "height": 100});
+        assert!(!v1_passed(&stats, 100, wait).await, "V1 was refused too");
+        stats.lock().proposal = json!({"ok": true, "height": 101});
+        assert!(!v1_passed(&stats, 100, wait).await, "already on a newer block");
     }
 
     #[test]

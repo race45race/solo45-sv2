@@ -135,6 +135,9 @@ check("... on its backup pool: says so, and keeps its name", _f["on_fallback"] i
 _f = server.poll_one("10.9.9.8")
 check("... and still so while no new share comes", _f["on_fallback"] is True)
 del server.S["miners"]["10.9.9.8"]
+_forge_text[0] = FORGE.replace('type="input"', 'type="wall"').replace('type="output"', 'type="rail"').replace('built="261130134528",', 'release="v1.2.0",')
+_f = server.poll_one("10.9.9.8")
+check("... newer firmware's names for the power and the version", _f["power"] == 78.125 and _f["version"] == "v1.2.0", str(_f))
 _forge_text[0] = "go_goroutines 12\nchips 3\n"
 try:
     server.poll_forge("10.9.9.8")
@@ -846,6 +849,118 @@ check("best-share round: highest first, reset saved",
       and _saved["since"] == _since and _saved["miners"] == {}, str(_br))
 server.reset_round()
 check("best-share round: Refresh clears every miner", server.best_round()["miners"] == [])
+
+# 0.1.9: luck in the round, for the work each miner did on this pool since it began
+_sv_round, _sv_day, _sv_wk = server.S["round"], server.S["daily"], server.S["solo45"].get("workers")
+with server.lock:
+    _T = time.time()
+    server.S["solo45"]["workers"] = [{"name": "S19Kpro", "ip": "10.0.0.9"}]
+    server.S["round"] = {"since": _T - 100, "miners": {}}
+    for _i in range(10):
+        server.note_round_hashes("10.0.0.9", {"name": "S19KPro", "pool": server.APP_NAME, "ths": 70}, _T, 10)
+        server.note_round_hashes("10.0.0.8", {"name": "Away", "pool": "elsewhere", "ths": 70}, _T, 10)
+    server.note_round_shares([{"worker": "S19Kpro", "share": 70e12 * 100 / 2 ** 32 * 30, "t": _T}])
+    _r1 = server.best_round()["miners"]
+    # a round begun before this version: today's hashes plus the days before at the present speed, then counted on
+    server.S["daily"] = {"date": "x", "since": _T - 1000, "miners": {"Old": {"best": 5, "at": _T, "hashes": 3e15}}}
+    server.S["round"] = {"since": _T - 5000, "miners": {"Old": {"best": 7.0, "at": _T}}}
+    _o = {"name": "Old", "pool": server.APP_NAME, "ths": 2}
+    server.note_round_hashes("10.0.0.7", _o, _T, 5)
+    _h1 = server.S["round"]["miners"]["Old"]["hashes"]
+    server.note_round_hashes("10.0.0.7", _o, _T, 5)
+    _h2 = server.S["round"]["miners"]["Old"]["hashes"]
+    _r2 = server.best_round()["miners"]
+    server.S["round"], server.S["daily"], server.S["solo45"]["workers"] = _sv_round, _sv_day, _sv_wk
+check("best-share round: typical and luck from each miner's work on this pool", len(_r1) == 1 and _r1[0]["name"] == "S19Kpro"
+      and abs(_r1[0]["ratio"] - 30) < 1e-6 and _r1[0]["tag"] == "very lucky" and _r1[0]["est"] is False, str(_r1))
+check("... a round begun before this version starts from an estimate", _h1 == 3e15 + 2e12 * 4000 and _h2 == _h1 + 1e13
+      and _r2[0]["est"] is True, str((_h1, _h2, _r2)))
+
+# crash reports of a Bitaxe with our firmware: old ones are known, a new one alerts once, a cleared count starts over
+_cr = {"solo45Crash": {"total": 1, "lastStart": True, "list": [{"reason": "test crash", "task": "httpd", "uptimeSeconds": 7200, "version": "t23"}]},
+       "solo45Boot": {"ok": True, "failedTries": 0, "screenOff": True}}
+_ci = server.crash_info(_cr)
+check("crash report: read from the Bitaxe", _ci["total"] == 1 and _ci["last"]["task"] == "httpd" and _ci["start_ok"] and _ci["screen_off"]
+      and server.crash_info({}) is None and server.crash_info({"solo45Crash": "x"}) is None
+      and server.crash_info({"solo45Crash": {"total": 0, "list": None}})["last"] is None, str(_ci))
+
+
+def _crash_look(memo, total, now, boot_ok=True):
+    with server.lock:
+        res = {"name": "AxeC", "uptime": 60, "crash": dict(_ci, total=total, start_ok=boot_ok, start_step="power", start_error="E1")}
+        server.note_crashes(res, now)
+        ex = server.miner_extras(dict(res, ip="10.0.0.5"), now)
+    snap = {"miners": [dict(res, ip="10.0.0.5", status="ok", **ex)], "totals": {}, "solo45": {}, "node": {}}
+    return [e[1] for e in server.notify_events(snap, memo) if e[0] == "crash"], ex["crash"], server.notify_conditions(snap)
+
+
+server.S["crashes"] = {}
+_memo, _now = {}, time.time()
+_c1, _c2 = _crash_look(_memo, 1, _now), _crash_look(_memo, 1, _now + 5)
+_c3, _c4 = _crash_look(_memo, 2, _now + 60), _crash_look(_memo, 2, _now + 65)
+_c5 = _crash_look({}, 2, _now + 70)                    # the dashboard restarted right after it
+_c6, _c7 = _crash_look(_memo, 0, _now + 80), _crash_look(_memo, 0, _now + 85, boot_ok=False)
+check("crash report: the first look only takes note, a new crash alerts once",
+      [_c1[0], _c2[0], _c3[0], _c4[0]] == [[], [], ["AxeC crashed and restarted"], []] and _c1[1]["new"] == 0 and _c3[1]["new"] == 1
+      and _c3[1]["at"] == _now and _c5[0] == ["AxeC crashed and restarted"], str((_c1, _c3, _c5)))
+check("... a cleared count starts over, and a failed start is a problem going on", _c6[0] == [] and _c6[1]["new"] == 0
+      and not _c6[2] and list(_c7[2]) == ["start:AxeC"] and _c7[2]["start:AxeC"][0] == "crash", str((_c6, _c7)))
+server.S["crashes"] = {}
+
+# temperatures: a week, thinned after a day; old samples without a fan speed stay readable
+_sv_t, _sv_m = server.S["temps"], server.S["miners"]
+with server.lock:
+    _T = 1_800_000_000.0
+    server.S["temps"] = {"Old": [[int(_T - 8 * 86400), 50, 60, 1]], "AxeT": [[int(_T - 600), 55, 65, 1]]}
+    server.S["miners"] = {"10.0.0.5": {"name": "AxeT", "temp": 60.5, "temp2": 70, "ok": True, "fan": 47.6},
+                          "10.0.0.6": {"name": "NoFan", "temp": 60, "temp2": None, "ok": False}}
+    server.sample_temps(_T)
+    _t1 = json.loads(json.dumps(server.S["temps"]))
+_tv = server.temps_view("AxeT", _T)["rows"]
+with server.lock:
+    for _i in range(1, 9 * 288):
+        server.sample_temps(_T + 300 * _i)
+    _end, _rows = _T + 300 * (9 * 288 - 1), server.S["temps"]["AxeT"]
+    _ex = server.miner_extras({"name": "AxeT"}, _end)
+    server.S["temps"], server.S["miners"] = _sv_t, _sv_m
+check("temperature history: fan speed too, old samples still read, a miner gone for a week dropped",
+      _t1 == {"AxeT": [[int(_T - 600), 55, 65, 1], [int(_T), 60.5, 70, 1, 48]], "NoFan": [[int(_T), 60, None, 0, None]]}
+      and _tv[0] == [int(_T - 600), 55, 65, 1, None] and server.temps_view("nobody") ["rows"] == [], str((_t1, _tv)))
+check("temperature history: every 5 min for a day, every 30 for the week",
+      285 <= sum(r[0] >= _end - 86400 for r in _rows) <= 290 and 570 <= len(_rows) <= 582
+      and _rows[0][0] >= _end - 7 * 86400 and len(_ex["temp_trend"]) <= 60 and _ex["uptime_24h"] == 1.0,
+      str((len(_rows), len(_ex["temp_trend"]))))
+
+# the network's numbers: asked once per block, and the odds after the coming difficulty change
+_sv_rpc, _calls = server.rpc, []
+
+
+def _net_rpc(method, *params):
+    _calls.append((method,) + params)
+    return {"window_interval": 90000} if method == "getchaintxstats" else 8e20 + params[1]
+
+
+server.rpc = _net_rpc
+server.net_cache.clear()
+_n1, _n2 = server.network_numbers(980000), server.network_numbers(980000)
+_nc = len(_calls)
+_n3 = server.network_numbers(100)  # a young test chain
+server.rpc = _sv_rpc
+server.net_cache.clear()
+check("network numbers: day, week and month from the node, once per block", _nc == 5 and _n1 is _n2 and _n1["day_s"] == 90000
+      and ("getnetworkhashps", 1008, 980000 - 4320) in _calls and ("getnetworkhashps", 144, 980000) in _calls
+      and abs(_n1["ths_day"] - 8e8) < 1 and _n3["ths_day"] is None and "day_s" not in _n3, str((_calls, _n3)))
+_sv_node, _sv_nd, _sv_ips, _sv_m = server.S["node"], server.S["netdiff"], server.miner_ips, server.S["miners"]
+server.S["node"], server.S["netdiff"] = {"adj_change_pct": -20.0}, 1e14
+server.S["miners"] = {"10.0.0.5": {"ip": "10.0.0.5", "kind": "x", "name": "M", "pool": server.APP_NAME, "ths": 100.0, "ok": True,
+                                   "fails": 0, "last_ok": time.time(), "first_seen": time.time()}}
+server.miner_ips = lambda: ["10.0.0.5"]
+_tt = server.snapshot()["totals"]
+server.S["node"] = {}
+_tn = server.snapshot()["totals"]
+server.S["node"], server.S["netdiff"], server.miner_ips, server.S["miners"] = _sv_node, _sv_nd, _sv_ips, _sv_m
+check("odds after the coming difficulty change", abs(_tt["odds_next"]["expected_s"] / _tt["odds"]["expected_s"] - 0.8) < 1e-9
+      and _tt["odds_next_by_pool"][server.APP_NAME] == _tt["odds_next"] and _tn["odds_next"] is None and bool(_tn["odds"]), str(_tt))
 
 # journey to beat the best share: Solo45's work since that share, from the 30 s history (a gap keeps the rate)
 with server.lock:

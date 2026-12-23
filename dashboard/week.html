@@ -107,7 +107,7 @@ function change(a, b, lowGood) {   // against the week before it
 function render() {
   const w = weeks[cur], prev = weeks[cur + 1];
   if (!w) { $("tiles").innerHTML = '<div class="tile"><div class="t">No numbers yet. The first ones appear within a minute.</div></div>'; return; }
-  const f = w.fleet, c = w.currency || "$", full = prev && w.days >= 6 && prev.days >= 6;
+  const f = w.fleet, c = esc(w.currency || "$"), full = prev && w.days >= 6 && prev.days >= 6;
   const perDay = w.days > 0 ? f.cost / w.days : 0;
   $("tiles").innerHTML = [
     ["Average hashrate", fmtTH(f.ths), full ? change(f.ths, prev.fleet.ths) : `${w.miners.length} miners`],

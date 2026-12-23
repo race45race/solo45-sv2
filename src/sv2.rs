@@ -93,8 +93,7 @@ fn base58check(payload: &[u8]) -> String {
         }
     }
     let zeros = data.iter().take_while(|b| **b == 0).count();
-    std::iter::repeat(b'1')
-        .take(zeros)
+    std::iter::repeat_n(b'1', zeros)
         .chain(digits.iter().rev().map(|d| ALPHABET[*d as usize]))
         .map(|c| c as char)
         .collect()
@@ -815,7 +814,7 @@ impl Conn {
                 group_channel_id: 0,
             }),
             Ch::Std(c) => MiningOwned::OpenStandardMiningChannelSuccess(OpenStandardMiningChannelSuccessOwned {
-                request_id: request_id.into(),
+                request_id,
                 channel_id,
                 target: c.get_target().to_le_bytes().into(),
                 extranonce_prefix: c
@@ -1144,7 +1143,7 @@ impl Conn {
             i.accepted += 1;
             i.last_share = now;
             i.shares.push_back((now, credit));
-            while i.shares.front().map_or(false, |s| s.0 < now - 3600.0) {
+            while i.shares.front().is_some_and(|s| s.0 < now - 3600.0) {
                 i.shares.pop_front();
             }
             if share_diff > i.best {
@@ -1325,10 +1324,10 @@ pub async fn test_miner(addr: &str, pubkey: &str, user: &str, shares: u32, pause
         }
     });
     let mut resume_at: Option<tokio::time::Instant> = None;
-    let sticky = std::env::var("SOLO45_TEST_STICKY").map_or(false, |v| v == "1");
+    let sticky = std::env::var("SOLO45_TEST_STICKY").is_ok_and(|v| v == "1");
     let old_block = std::env::var("SOLO45_TEST_OLDBLOCK").is_ok_and(|v| v == "1");
     // SOLO45_TEST_NO_CHANNEL=1: set up the connection but never open a channel (tests: the pool closes it)
-    let no_channel = std::env::var("SOLO45_TEST_NO_CHANNEL").map_or(false, |v| v == "1");
+    let no_channel = std::env::var("SOLO45_TEST_NO_CHANNEL").is_ok_and(|v| v == "1");
     let send = |m: AnyMessageOwned| -> Result<OutboundFrame> {
         OutboundFrame::from_message(m).map_err(|e| anyhow!("{:?}", e))
     };
@@ -1358,7 +1357,7 @@ pub async fn test_miner(addr: &str, pubkey: &str, user: &str, shares: u32, pause
         .and_then(|v| v.parse().ok())
         .unwrap_or(1e5);
     // SOLO45_TEST_EXTENDED=1: an extended channel (the miner rolls 16 coinbase bytes and builds the merkle root itself)
-    let extended = std::env::var("SOLO45_TEST_EXTENDED").map_or(false, |v| v == "1");
+    let extended = std::env::var("SOLO45_TEST_EXTENDED").is_ok_and(|v| v == "1");
     let open_ext = OpenExtendedMiningChannelOwned {
         request_id: 7,
         user_identity: s(user)?,
@@ -1368,13 +1367,14 @@ pub async fn test_miner(addr: &str, pubkey: &str, user: &str, shares: u32, pause
     };
     let (mut prefix, mut ext_size): (Vec<u8>, usize) = (Vec::new(), 0);
     let open = OpenStandardMiningChannelOwned {
-        request_id: 7u32.into(),
+        request_id: 7,
         user_identity: s(user)?,
         nominal_hash_rate: nominal,
         max_target: [0xffu8; 32].into(),
     };
     let mut opened = false;
-    let (mut channel, mut target, mut job): (u32, [u8; 32], Option<(u32, u32, [u8; 32])>) = (0, [0xff; 32], None);
+    let (mut channel, mut target) = (0u32, [0xffu8; 32]);
+    let mut job: Option<(u32, u32, [u8; 32])> = None;
     let (mut prev, mut ntime, mut nbits): (Option<[u8; 32]>, u32, u32) = (None, 0, 0);
     let mut jobs: HashMap<u32, (u32, [u8; 32])> = HashMap::new(); // job_id -> (version, merkle root)
     let (mut sent, mut seq) = (0u32, 0u32);

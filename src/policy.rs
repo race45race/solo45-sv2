@@ -64,9 +64,12 @@ fn take(b: &[u8], i: usize, len: u64) -> Option<(&[u8], usize)> {
     Some((b.get(i..end)?, end))
 }
 
+/// (output scripts, witness stacks) of a transaction.
+pub type TxScripts<'a> = (Vec<&'a [u8]>, Vec<Vec<&'a [u8]>>);
+
 /// (output scripts, witness stacks). None for malformed data. With read_witness false it stops after the
 /// outputs and returns no witness stacks (reading the signatures is most of the work).
-pub fn parse_tx(raw: &[u8], read_witness: bool) -> Option<(Vec<&[u8]>, Vec<Vec<&[u8]>>)> {
+pub fn parse_tx(raw: &[u8], read_witness: bool) -> Option<TxScripts<'_>> {
     let mut i = 4;
     let segwit = *raw.get(i)? == 0 && *raw.get(i + 1)? == 1;
     if segwit {

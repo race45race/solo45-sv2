@@ -4,6 +4,7 @@
 //!  - Hammer Miner Thor: HTTP GET /v2/miner/status on port 80;
 //!  - Braiins Forge: its open metrics page, HTTP GET /metrics on port 8081;
 //!  - Braiins OS and other CGMiner-API miners: the JSON API on port 4028 ("temps", "fans", "tunerstatus").
+//!
 //! Only private IPv4 addresses of miners that are connected right now are asked, every 30 s, with short timeouts.
 use crate::pool::Pool;
 use serde_json::{json, Value};
@@ -202,7 +203,8 @@ pub fn from_forge(text: &str) -> Option<Value> {
         "temp": all("chip_temperature_celsius", "").into_iter().filter(|t| *t > 0.0 && *t < 150.0).reduce(f64::max),
         "vr_temp": one("psu_temperature_celsius", "").filter(|t| *t > 0.0),
         "fan": one("fan_speed_control", ""),
-        "watts": one("psu_power_watts", "type=\"input\""),
+        // newer firmware calls the power from the wall "wall" instead of "input"
+        "watts": one("psu_power_watts", "type=\"wall\"").or_else(|| one("psu_power_watts", "type=\"input\"")),
         "freq": one("frequency_hertz", "").map(|f| f / 1e6),
         "mv": one("psu_voltage_volts", "type=\"psu\"").map(|v| (v * 1000.0).round()),
     }))
@@ -449,6 +451,8 @@ mod tests {
         assert_eq!((d["watts"].as_f64(), d["fan"].as_f64()), (Some(78.125), Some(20.0)));
         assert_eq!((d["freq"].as_f64(), d["mv"].as_f64()), (Some(600.0), Some(1150.0)));
         assert_eq!(d["model"], "Braiins Forge Axe");
+        let newer = text.replace("\"input\"", "\"wall\"").replace("\"output\"", "\"rail\"");
+        assert_eq!(from_forge(&newer).unwrap()["watts"].as_f64(), Some(78.125));
         assert!(from_forge("go_goroutines 12\nchips_expected_total 4\n").is_none() && from_forge("").is_none());
         let http = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", text.len(), text);
         assert_eq!(http_body(http.as_bytes()).unwrap(), text.as_bytes());

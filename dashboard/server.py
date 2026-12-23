@@ -47,6 +47,7 @@ BEST_HISTORY_PATH = os.path.join(DATA, "best_history.json")
 WORK_PATH = os.path.join(DATA, "work.json")
 KNOWN_PATH = os.path.join(DATA, "known_miners.json")
 TEMPS_PATH = os.path.join(DATA, "temps.json")
+CRASH_PATH = os.path.join(DATA, "crashes.json")  # the crash count of each Bitaxe seen so far, so only new ones alert
 VOLT_PATH = os.path.join(DATA, "volt_floors.json")  # each Bitaxe's known lowest safe core voltage
 TUNING_PATH = os.path.join(DATA, "tuning_history.json")  # each Bitaxe's speed/voltage changes, before and after
 EVER_PATH = os.path.join(DATA, "best_ever.json")  # each miner's highest best share seen (survives miner restarts)
@@ -87,7 +88,8 @@ CFG = {
     "payout_watch": {"btc": "", "bch": ""},
     # phone alerts through ntfy (https://ntfy.sh or your own server); off until the user turns them on
     "notify": {"on": False, "server": "https://ntfy.sh", "topic": "", "after_min": 10, "click": "",
-               "events": {"block": True, "best": True, "offline": True, "hot": True, "node": True, "weekly": True}},
+               "events": {"block": True, "best": True, "offline": True, "hot": True, "node": True, "weekly": True,
+                          "crash": True}},
 }
 if os.path.exists(CFG_PATH):
     with open(CFG_PATH) as f:
@@ -133,7 +135,8 @@ S = {
     "best_history": [],  # one entry per finished day: {"date", "best", "name", "typical", "miners"}
     "ever": {},          # name -> the highest best share seen for that miner, ever
     "work": {},          # {"month", "hashes", "since", "prev"}: fleet hashes this month
-    "temps": {},         # name -> [[t, chip, vr, online], ...] every 5 minutes for 24 h
+    "temps": {},         # name -> [[t, chip, vr, online, fan], ...]: every 5 minutes for 24 h, then every 30 for a week
+    "crashes": {},       # name -> {"total", "new", "at"}: a Bitaxe's crash count, and those since this dashboard first saw it
     "node": {},          # node, network, difficulty-adjustment and halving stats
     "notify_log": [],    # the last phone alerts sent, newest first: {"t", "title"}
     "week": {},          # {"start", "sent", "miners": {name: {n, up, ths, wh, acc, rej, last}}}: the weekly report
@@ -479,6 +482,25 @@ def tip_poll_loop():
         time.sleep(1)
 
 
+NET_DAY, NET_WEEK, NET_MONTH = 144, 1008, 4320  # blocks: about a day, a week and a month
+net_cache = {}  # {"height", "net"}: the numbers below only change with a new block
+
+
+def network_numbers(h):
+    """The network's hashrate as this node works it out from its own blocks, and how fast the last day's came. One day
+    of blocks says little (luck moves it by about 8 %), so now, a week and a month ago are compared as 7-day averages."""
+    if net_cache.get("height") != h:
+        def ths(blocks, back=0):
+            return rpc("getnetworkhashps", blocks, h - back) / 1e12 if h - back > blocks else None
+
+        net = {"ths_day": ths(NET_DAY), "ths_week": ths(NET_WEEK), "ths_week_ago": ths(NET_WEEK, NET_WEEK),
+               "ths_month_ago": ths(NET_WEEK, NET_MONTH)}
+        if h > NET_DAY + 1:
+            net["day_blocks"], net["day_s"] = NET_DAY, rpc("getchaintxstats", NET_DAY)["window_interval"]
+        net_cache.update(height=h, net=net)
+    return net_cache["net"]
+
+
 def node_loop():
     """Every 30 s: sync status, peers, mempool, the coming difficulty adjustment and the halving."""
     period_start = {}  # height -> time of the first block of the current 2016-block period
@@ -495,6 +517,11 @@ def node_loop():
             avg = (tip_time - period_start[start]) / done if done else 600.0
             left = 2016 - done
             halving = (h // 210000 + 1) * 210000
+            try:
+                network = network_numbers(h)
+            except Exception as e:  # the rest of the card doesn't depend on it
+                network = {}
+                print("network hashrate: %s" % str(e)[:120], flush=True)
             with lock:
                 S["node"] = {
                     "ok": True, "height": h, "headers": bc["headers"],
@@ -506,6 +533,7 @@ def node_loop():
                     "adj_change_pct": (600 / avg - 1) * 100 if avg else None, "adj_eta_s": left * avg,
                     "halving_height": halving, "halving_blocks_left": halving - h, "halving_eta_s": (halving - h) * 600,
                     "subsidy_now": 50 / 2 ** (h // 210000), "subsidy_next": 50 / 2 ** (h // 210000 + 1),
+                    "network": network,
                     "checked": time.time(),
                 }
         except Exception as e:
@@ -623,7 +651,58 @@ def poll_bitaxe(ip):
         "fan_auto": i.get("autofanspeed"),
         "fan_manual": i.get("manualFanSpeed"),
         "overheat": bool(i.get("overheat_mode")),
+        "crash": crash_info(i),
     }
+
+
+def crash_info(info):
+    """What a Bitaxe with our firmware (solo45-tune23 or newer) keeps about its crashes and its last start; None for any
+    other. "total" counts every crash since that firmware was put on; the list is newest first."""
+    c, b = info.get("solo45Crash"), info.get("solo45Boot")
+    if not isinstance(c, dict) or not isinstance(c.get("total"), int):
+        return None
+    b = b if isinstance(b, dict) else {}
+    last = next((x for x in c.get("list") or [] if isinstance(x, dict)), None)
+
+    def text(v):
+        return str(v)[:60] if v not in (None, "") else None
+
+    return {
+        "total": c["total"],
+        "after": bool(c.get("lastStart")),  # this start came after a crash
+        "last": {"reason": text(last.get("reason")), "task": text(last.get("task")),
+                 "uptime": last.get("uptimeSeconds") if isinstance(last.get("uptimeSeconds"), (int, float)) else None,
+                 "version": text(last.get("version"))} if last else None,
+        "start_ok": b.get("ok") is not False,
+        "start_step": text(b.get("step")), "start_error": text(b.get("error")),
+        "start_failed": b.get("failedTries") if isinstance(b.get("failedTries"), int) else 0,
+        "screen_off": bool(b.get("screenOff")),  # the screen didn't answer: it mines without it
+    }
+
+
+def note_crashes(result, t):
+    """Notice a Bitaxe's new crashes (lock held). Those it already had when this dashboard first saw it are old news,
+    and a count that went down means its record was cleared or it's another unit."""
+    c = result.get("crash")
+    if not c:
+        return
+    rec = S["crashes"].get(result["name"])
+    if rec is None or c["total"] < rec["total"]:
+        S["crashes"][result["name"]] = {"total": c["total"], "new": 0, "at": None}
+    elif c["total"] > rec["total"]:
+        rec["new"] += c["total"] - rec["total"]
+        rec["total"], rec["at"] = c["total"], t - (result.get("uptime") or 0 if c["after"] else 0)
+
+
+def crash_text(c):
+    """The newest crash in words, for an alert: what went wrong, in which task, after how long."""
+    last = c.get("last") or {}
+    out = last.get("reason") or "no details were kept"
+    if last.get("task"):
+        out += " in task %s" % last["task"]
+    if last.get("uptime") is not None:
+        out += ", %s h after its last start" % round(last["uptime"] / 3600, 1)
+    return out
 
 
 def asic_domains(info):
@@ -1233,7 +1312,10 @@ def poll_forge(ip):
         name = (w or {}).get("name") or (S["miners"].get(ip) or {}).get("name") or ip
     freq, chips = one("frequency_hertz"), one("chips_expected")
     chip_temps = [v for v in vals("chip_temperature_celsius") if -40 < v < 150]
-    built = next((l.get("built") or "" for n, l, v in rows if n == "application_version_details"), "")
+    app = next((l for n, l, v in rows if n == "application_version_details"), {})
+    built, release = app.get("built") or "", app.get("release") or ""
+    # newer firmware (after v20261130) calls the power from the wall "wall" instead of "input"
+    watts = next((w for w in (one("psu_power_watts", type=x) for x in ("wall", "input")) if w is not None), None)
     mv = one("psu_voltage_volts", type="psu")
     return {
         "kind": "forge",
@@ -1245,7 +1327,7 @@ def poll_forge(ip):
         "expected_ths": chips * BM1370_CORES * freq / 1e12 if freq else None,
         "temp": max(chip_temps) if chip_temps else None,
         "temp2": one("psu_temperature_celsius"),
-        "power": one("psu_power_watts", type="input"),
+        "power": watts,
         "fan": one("fan_speed_control"),
         "fan_rpm": max(vals("fan_rpm"), default=None),
         "best": (w or {}).get("best_ever"),
@@ -1257,7 +1339,7 @@ def poll_forge(ip):
         "uptime": one("uptime_seconds"),
         "pool": APP_NAME if w else "Pool %d" % (int(c["active"]) + 1) if c["active"] else "?",
         "on_fallback": c["active"] not in (None, "0"),
-        "version": "v20" + built[:6] if len(built) >= 6 else None,
+        "version": "v20" + built[:6] if len(built) >= 6 else release[:40] or None,
         "asic": "BM1370",
         "frequency": freq / 1e6 if freq else None,
         "core_mv": mv * 1000 if mv else None,
@@ -1347,6 +1429,7 @@ def track_daily_best(ip, result, t):
     dt = min(t - last_polled.get(ip, t), 15)  # a gap (miner offline, dashboard restart) counts as 15 s at most
     d["hashes"] += (result.get("ths") or 0) * 1e12 * dt
     last_polled[ip] = t
+    note_round_hashes(ip, result, t, dt)
     best = result.get("best_session") if result.get("kind") in ("bitaxe", "thor") else result.get("best")
     if best is None:
         return
@@ -1694,6 +1777,7 @@ def record(ip, result, err):
         if result:
             result["other_coin"] = other_coin(result)
             track_daily_best(ip, result, t)
+            note_crashes(result, t)
             track_error_rate(ip, result, t)
             track_domains(ip, result, t)
             track_rejects(ip, result, t)
@@ -1972,6 +2056,34 @@ def day_from_round():
                      for n, d in (S["round"].get("miners") or {}).items() if isinstance(d, dict)])
 
 
+def round_rec(rnd, name):
+    """A miner's record in the best-share round, whichever way its name is capitalized (lock held)."""
+    key = next((n for n in rnd["miners"] if n.lower() == name.lower()), name)
+    return rnd["miners"].setdefault(key, {"best": 0, "at": None})
+
+
+def note_round_hashes(ip, result, t, dt):
+    """Count a miner's work toward the best-share round, for what's typical so far (lock held): only while it mines on
+    this pool, whose shares are what the round counts. For a round begun before this version, the work until now is
+    worked out from today's and the miner's present speed ("est")."""
+    rnd = S["round"]
+    if not rnd.get("since") or result.get("pool") != APP_NAME:
+        return
+    w = next((x for x in S["solo45"].get("workers") or [] if x.get("ip") == ip and x.get("name")), None)
+    rec, rate = round_rec(rnd, w["name"] if w else result["name"]), (result.get("ths") or 0) * 1e12
+    if "hashes" not in rec:
+        rec["hashes"] = 0.0
+        if rec["best"]:
+            day, since = S["daily"], rnd["since"]
+            if since < (day.get("since") or 0) <= t:
+                rec["hashes"] = (day["miners"].get(result["name"]) or {}).get("hashes", 0) + rate * (day["since"] - since)
+            else:
+                rec["hashes"] = rate * max(0.0, t - since)
+            rec["est"] = True
+            return
+    rec["hashes"] += rate * dt
+
+
 def note_round_shares(shares):
     """Count Solo45's new shares toward the best-share round (lock held). The first round starts with the
     first shares this version sees."""
@@ -1982,15 +2094,20 @@ def note_round_shares(shares):
     for sh in shares:
         if sh.get("rejected") or not sh.get("worker") or (sh.get("t") or 0) < rnd["since"]:
             continue
-        rec = rnd["miners"].setdefault(sh["worker"], {"best": 0, "at": None})
+        rec = round_rec(rnd, sh["worker"])
         if (sh.get("share") or 0) > rec["best"]:
             rec["best"], rec["at"] = sh["share"], sh["t"]
 
 
 def best_round():
-    """Each miner's best share since the owner last pressed Refresh, highest first (lock held)."""
-    rnd = S["round"]
-    rows = [{"name": n, "best": d["best"], "at": d["at"]} for n, d in (rnd.get("miners") or {}).items()]
+    """Each miner's best share since the owner last pressed Refresh, highest first, against what's typical for the work
+    it did in that time (lock held)."""
+    rnd, rows = S["round"], []
+    for n, d in (rnd.get("miners") or {}).items():
+        typical = (d.get("hashes") or 0) / 2 ** 32
+        ratio, tag = luck(d["best"], typical)
+        rows.append({"name": n, "best": d["best"], "at": d["at"], "typical": typical, "ratio": ratio, "tag": tag,
+                     "est": bool(d.get("est"))})
     rows.sort(key=lambda r: r["best"], reverse=True)
     return {"since": rnd.get("since"), "miners": rows}
 
@@ -2072,13 +2189,17 @@ def miner_extras(m, now):
     # Display only: the "Working on old block" warning still uses what the miner itself reports.
     height = {"height": pool_height, "height_src": "pool"} if not m.get("height") and pool_height else {}
     step = max(1, len(rows) // 48)
+    crash = {}
+    if m.get("crash"):
+        seen = S["crashes"].get(m.get("name")) or {}
+        crash = {"crash": dict(m["crash"], new=seen.get("new", 0), at=seen.get("at"))}
     return {
         "cost_day": (m.get("power") or 0) / 1000 * 24 * CFG["kwh_price"],
         "uptime_24h": sum(r[3] for r in rows) / len(rows) if len(rows) >= 6 else None,
         "temp_trend": [[r[1], r[2]] for r in rows[::step]],
         "pool_ths": pool_ths,
         "fan_paused_until": (avalon_ctl.get(m.get("ip")) or {}).get("paused_until") if m.get("kind") == "avalon" else None,
-        **height,
+        **height, **crash,
     }
 
 
@@ -2139,13 +2260,15 @@ def snapshot():
         nd = S["netdiff"]
         exp_s = nd * 2 ** 32 / (total * 1e12) if nd and total else None
 
-        def odds(ths):
-            if not nd or not ths:
+        def odds(ths, diff=nd):
+            if not diff or not ths:
                 return None
-            e = nd * 2 ** 32 / (ths * 1e12)
+            e = diff * 2 ** 32 / (ths * 1e12)
             return {"expected_s": e, "p_day": 1 - math.exp(-86400 / e),
                     "p_year": 1 - math.exp(-365.25 * 86400 / e)}
 
+        change = S["node"].get("adj_change_pct")  # the coming difficulty change; one step is at most a factor of 4
+        nd_next = nd * min(4, max(0.25, 1 + change / 100)) if nd and change is not None else None
         bt, br, solo_ths = best_today(), best_round(), by_pool.get(APP_NAME, 0)
         lead = br["miners"][0] if br["miners"] else {}
         return {
@@ -2183,6 +2306,8 @@ def snapshot():
                 "reward_sats": S["reward_sats"],
                 "odds": odds(total),
                 "odds_by_pool": {p: odds(v) for p, v in by_pool.items()},
+                "odds_next": odds(total, nd_next),  # after the coming difficulty change, with today's hashrate
+                "odds_next_by_pool": {p: odds(v, nd_next) for p, v in by_pool.items()},
                 "expected_s": exp_s,
                 "best": best_record(),
             },
@@ -2216,7 +2341,7 @@ def save_known_miners():
 def save_all():
     """What the loops save every 30 s to 5 min, saved at once (on the way out, so an update loses nothing)."""
     with lock:
-        for path, key in ((HISTORY_PATH, "history"), (TEMPS_PATH, "temps"), (DAILY_PATH, "daily"), (WORK_PATH, "work"),
+        for path, key in ((HISTORY_PATH, "history"), (TEMPS_PATH, "temps"), (CRASH_PATH, "crashes"), (DAILY_PATH, "daily"), (WORK_PATH, "work"),
                           (EVER_PATH, "ever")):
             try:
                 save_json(path, S[key])
@@ -2297,6 +2422,7 @@ def manage_miner(data, probe=None):
             tuning_history[:] = [e for e in tuning_history if e.get("name") != name]
             changes = before - len(tuning_history)
             floors = len(volt_floors.pop(name, None) or {})
+            S["crashes"].pop(name, None)
             th, vf = list(tuning_history), json.loads(json.dumps(volt_floors))
         save_json(TUNING_PATH, th)
         save_json(VOLT_PATH, vf)
@@ -2392,14 +2518,44 @@ def track_work(ths, dt):
     w["hashes"] += ths * 1e12 * dt
 
 
+TEMPS_KEPT_S = 7 * 86400
+
+
+def thin_temps(rows, now):
+    """A miner's temperature history: every sample of the last 24 hours, one per half hour before that, for a week."""
+    out, slot = [], None
+    for r in rows:
+        if r[0] < now - TEMPS_KEPT_S:
+            continue
+        if r[0] < now - 86400:
+            if r[0] // 1800 == slot:
+                continue
+            slot = r[0] // 1800
+        out.append(r)
+    return out
+
+
+def temps_view(name, now=None):
+    """One miner's week of [time, chip, VR, answered, fan], for its chart. Samples from before 0.1.9 have no fan speed."""
+    now = time.time() if now is None else now
+    with lock:
+        rows = [list(r[:5]) + [None] * (5 - len(r)) for r in S["temps"].get(name, []) if r[0] >= now - TEMPS_KEPT_S]
+    return {"name": name, "now": now, "rows": rows}
+
+
 def sample_temps(now):
-    """Every 5 minutes: each miner's chip and VR temperature and whether it answered (lock held)."""
+    """Every 5 minutes: each miner's chip and VR temperature, whether it answered, and its fan speed (lock held)."""
     for m in S["miners"].values():
         if "name" not in m:
             continue
         rows = S["temps"].setdefault(m["name"], [])
-        rows.append([int(now), m.get("temp"), m.get("temp2"), 1 if m.get("ok") else 0])
-        del rows[:-288]
+        fan = m.get("fan")
+        rows.append([int(now), m.get("temp"), m.get("temp2"), 1 if m.get("ok") else 0,
+                     round(fan) if isinstance(fan, (int, float)) and not isinstance(fan, bool) else None])
+    for name in list(S["temps"]):
+        S["temps"][name] = thin_temps(S["temps"][name], now)
+        if not S["temps"][name]:
+            del S["temps"][name]  # a miner that's been gone for a week
 
 
 WEEK_SAMPLE_S = 30  # history_loop's step
@@ -2614,7 +2770,9 @@ def history_loop():
             with lock:
                 hist = list(S["history"])
                 temps = json.loads(json.dumps(S["temps"]))
+                crashes = json.loads(json.dumps(S["crashes"]))
             try:
+                save_json(CRASH_PATH, crashes)
                 save_json(HISTORY_PATH, hist)
                 save_json(TEMPS_PATH, temps)
             except OSError:
@@ -2639,7 +2797,7 @@ def state_push_loop():
 
 # -------------------------------------------------------------- phone alerts
 
-NOTIFY_KINDS = ("block", "best", "offline", "hot", "node", "weekly")
+NOTIFY_KINDS = ("block", "best", "offline", "hot", "node", "weekly", "crash")
 
 
 def fmt_diff(d):
@@ -2709,6 +2867,12 @@ def notify_conditions(snap):
             out["hot:" + name] = ("hot", "%s is running hot" % name,
                                   "%s: chip at %s C, fan %s%%." % (name, round(m.get("temp") or 0), round(m.get("fan") or 0)),
                                   "%s has cooled down" % name)
+        if (m.get("crash") or {}).get("start_ok") is False and m["status"] != "offline":
+            c = m["crash"]
+            out["start:" + name] = ("crash", "%s can't start mining" % name,
+                                    "%s is on, but its hardware didn't start (%s: %s). Unplug it for 10 seconds."
+                                    % (name, c.get("start_step") or "start", c.get("start_error") or "no details"),
+                                    "%s started" % name)
     node = snap.get("node") or {}
     if node.get("ok") is False:
         out["node:down"] = ("node", "Your node isn't answering",
@@ -2765,6 +2929,12 @@ def notify_events(snap, memo):
                            3, "star"))
         memo["best"] = max(best["diff"], memo.get("best") or 0)
     memo["ever_names"] = known | set(snap.get("miner_best_ever") or {})
+    crashed = {(m.get("name"), m["crash"]["at"]): m for m in snap["miners"] if (m.get("crash") or {}).get("at")}
+    for key, m in crashed.items():  # one that happened while the dashboard was restarting still counts
+        if key not in memo.get("crashes", set()) and (not first or time.time() - key[1] < 900):
+            events.append(("crash", "%s crashed and restarted" % key[0],
+                           "%s. It's mining again; the details are on its card." % crash_text(m["crash"]), 3, "warning"))
+    memo["crashes"] = set(crashed) | memo.get("crashes", set())
     fb = (so.get("policy") or {}).get("fallback_height")
     if fb and not first and fb != memo.get("fallback"):
         events.append(("node", "A filtered job failed your node's check",
@@ -3177,7 +3347,7 @@ MANIFEST = json.dumps({  # lets phones add the dashboard to the home screen as a
 }).encode()
 
 
-PRIVATE_READS = ("/api/state", "/api/shares", "/api/week", "/events")
+PRIVATE_READS = ("/api/state", "/api/shares", "/api/week", "/api/temps", "/events")
 refused_at = {}  # ip -> when a refusal from it was last logged
 
 
@@ -3209,6 +3379,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, named_page(f.read()), "text/html; charset=utf-8")
         if path == "/api/week":
             return self.send(200, json.dumps(week_pages()).encode(), "application/json")
+        if path == "/api/temps":  # ?name=<miner>: its week of temperatures and fan speed
+            name = urllib.parse.parse_qs(self.path.partition("?")[2]).get("name", [""])[0]
+            return self.send(200, json.dumps(temps_view(name)).encode(), "application/json")
         if path in ("/", "/index.html"):
             with open(INDEX, "rb") as f:
                 self.send(200, named_page(f.read()), "text/html; charset=utf-8")
@@ -3400,6 +3573,8 @@ def main():
     S["weeks"] = [w for w in _weeks if isinstance(w, dict) and isinstance(w.get("miners"), list)
                   and isinstance(w.get("fleet"), dict)][-WEEKS_KEPT:] if isinstance(_weeks, list) else []
     S["temps"] = load_json(TEMPS_PATH, {})
+    S["crashes"] = {n: c for n, c in load_json(CRASH_PATH, {}).items()
+                    if isinstance(c, dict) and isinstance(c.get("total"), int) and isinstance(c.get("new"), int)}
     for ip, last_ok in load_json(KNOWN_PATH, {}).items():
         if isinstance(last_ok, (int, float)) and time.time() - last_ok < STALE_MINER_S:
             S["miners"].setdefault(ip, {"ip": ip, "fails": 0, "first_seen": time.time(), "last_ok": last_ok})

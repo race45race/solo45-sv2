@@ -24,6 +24,9 @@
   /* stat tile fills: bright in both themes, always with dark text */
   --t-ink: #10141a; --t-orange: #f7931a; --t-sky: #5aa9ff; --t-green: #3ddc84;
   --t-violet: #b08cff; --t-amber: #ffc53d; --t-teal: #3cc3dc;
+  /* the live view (a share's size, a found block, the node) and the temperature lines */
+  --lv1: #7b8a9b; --lv2: #1496b0; --lv3: #ea7f04; --lv4: #c99400; --lvblock: #c99400; --lvnode: #2f6fdb;
+  --tc-chip: #cf6f00; --tc-vr: #2f6fdb;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -33,6 +36,8 @@
     --accent: #f7931a; --datum: #5b9bff; --gobrrr: #f7931a; --solo45: #3cc3dc; --other: #a88bf0;
     --ok: #3fbf74; --warn: #e3a33a; --bad: #f06a6a;
     --ok-bg: #12301f; --warn-bg: #33270f; --bad-bg: #3a1717;
+    --lv1: #7f93a8; --lv2: #3cc3dc; --lv3: #f7931a; --lv4: #ffe08a; --lvblock: #ffd23d; --lvnode: #5aa9ff;
+    --tc-chip: #dd7d0c; --tc-vr: #5b9bff;
     --shadow: none;
     color-scheme: dark;
   }
@@ -43,6 +48,8 @@
   --accent: #f7931a; --datum: #5b9bff; --gobrrr: #f7931a; --solo45: #3cc3dc; --other: #a88bf0;
   --ok: #3fbf74; --warn: #e3a33a; --bad: #f06a6a;
   --ok-bg: #12301f; --warn-bg: #33270f; --bad-bg: #3a1717;
+  --lv1: #7f93a8; --lv2: #3cc3dc; --lv3: #f7931a; --lv4: #ffe08a; --lvblock: #ffd23d; --lvnode: #5aa9ff;
+  --tc-chip: #dd7d0c; --tc-vr: #5b9bff;
   --shadow: none;
   color-scheme: dark;
 }
@@ -107,6 +114,23 @@ tr.mdetail td { background: var(--panel-2); white-space: normal; padding: 12px 1
 .dgrid > div { display: grid; gap: 1px; min-width: 0; }
 .dgrid .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .dgrid .v { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.lv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: -4px 0 8px; }
+.lv-box canvas { display: block; width: 100%; }
+.lv-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 16px; margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+.lv-stats b { display: block; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lv-stats span { color: var(--muted); font-size: 12px; }
+.lv-key { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--muted); font-size: 12px; }
+.lv-key span { display: inline-flex; align-items: center; gap: 6px; }
+.lv-key i { border-radius: 50%; display: inline-block; }
+.tslot { margin-top: 14px; }
+.tchart { max-width: 900px; min-height: 60px; }
+.tchart svg { display: block; } .tchart svg text { fill: var(--muted); font-size: 11px; }
+.tc-head { display: flex; align-items: center; gap: 6px; } .tc-head .grow { flex: 1; }
+.tc-head .btn[aria-pressed="true"] { border-color: var(--solo45); color: var(--text); }
+.tc-read { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12.5px; margin: 6px 0; }
+.tc-plots { touch-action: pan-y; cursor: crosshair; } .tc-cap { font-size: 11px; color: var(--muted); margin: 4px 0 0; }
+.tc-key { display: inline-block; width: 12px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.tchart .tc-table { width: auto; margin-top: 6px; font-size: 12.5px; } .tchart .tc-table td, .tchart .tc-table th { padding: 3px 12px 3px 0; border: 0; background: none; }
 .leader { background: color-mix(in srgb, var(--t-amber) 25%, transparent); color: var(--warn); }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-shadow: var(--shadow); min-width: 0; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: 0; }
@@ -219,6 +243,7 @@ button.btn.small { font-size: 12px; padding: 3px 9px; }
   .tablewrap { margin: 0 -12px; padding: 0 12px; }
   td, th { padding-left: 6px; padding-right: 6px; }
   .feed .row { grid-template-columns: 62px 70px 1fr 14px; gap: 6px; }
+  .lv-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 #confetti { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 50; }
 #celebrate { position: fixed; inset: 0; z-index: 49; display: none; place-items: center; padding: 16px;
@@ -358,6 +383,26 @@ body.privacy .sensitive { filter: blur(6px); }
   </div>
 
   <div data-tab="details" hidden>
+  <section class="card" id="liveCard" style="margin-bottom:12px">
+    <h2>Live view <span class="muted">every share on its way to the pool</span></h2>
+    <div class="lv-head">
+      <div class="lv-key">
+        <span><i style="width:6px;height:6px;background:var(--lv1)"></i>under 1 M</span>
+        <span><i style="width:8px;height:8px;background:var(--lv2)"></i>1 M to 100 M</span>
+        <span><i style="width:11px;height:11px;background:var(--lv3)"></i>100 M to 1 G</span>
+        <span><i style="width:14px;height:14px;background:var(--lv4)"></i>over 1 G</span>
+      </div>
+      <button class="btn small" id="lvToggle" type="button" aria-pressed="true" style="margin-left:auto">Animation: on</button>
+    </div>
+    <div class="lv-box"><canvas id="lvCanvas" role="img" aria-label="Dots travel from each miner to the pool as shares come in. A new block sends a pulse from the node back to the miners."></canvas></div>
+    <div class="lv-stats">
+      <div><span>Shares in the last minute</span><b id="lvRate">—</b></div>
+      <div><span>Last share</span><b id="lvLast">—</b><span id="lvLastBy">&nbsp;</span></div>
+      <div><span>Best since this page opened</span><b id="lvBest">—</b><span id="lvBestBy">&nbsp;</span></div>
+      <div><span>Working on block</span><b id="lvHeight">—</b></div>
+    </div>
+  </section>
+
   <section class="duo">
   <div class="card">
     <h2>Live shares <span class="muted">newest first · share value / the bar it had to beat</span></h2>
@@ -374,7 +419,7 @@ body.privacy .sensitive { filter: blur(6px); }
     <div class="journey" id="roundJourney" style="display:none"></div>
     <div class="tablewrap">
       <table>
-        <thead><tr><th class="first">Miner</th><th class="r">This round</th><th class="r">When</th><th class="r">Today</th><th class="r" title="The highest best share seen for this miner: its own record, or the best of any day seen here (a Braiins or Avalon miner resets its own record when it restarts)">All time</th></tr></thead>
+        <thead><tr><th class="first">Miner</th><th class="r">This round</th><th title="Its best share against what's typical for the work it did this round">Luck</th><th class="r">When</th><th class="r">Today</th><th class="r" title="The highest best share seen for this miner: its own record, or the best of any day seen here (a Braiins or Avalon miner resets its own record when it restarts)">All time</th></tr></thead>
         <tbody id="roundRows"></tbody>
       </table>
     </div>
@@ -640,6 +685,7 @@ body.privacy .sensitive { filter: blur(6px); }
       <label><input type="checkbox" data-nt="best"> New best share ever</label>
       <label><input type="checkbox" data-nt="offline"> A miner stops answering, or switches to its backup pool</label>
       <label><input type="checkbox" data-nt="hot"> A miner runs hot</label>
+      <label><input type="checkbox" data-nt="crash"> A Bitaxe crashes, or can't start <span class="muted">for Bitaxes with our firmware, solo45-tune23 or newer</span></label>
       <label><input type="checkbox" data-nt="node"> Node or Solo45 trouble <span class="muted">node behind or not answering, Solo45 down, a failed block check</span></label>
       <label><input type="checkbox" data-nt="weekly"> Weekly report <span class="muted">Sunday morning: each miner's average hashrate, time online, rejects, power cost and best share of the week. The <a href="week" style="color:var(--solo45)">full report</a> is always open here</span></label>
       <label>Warn after <input type="number" id="ntMin" min="1" max="240" step="1" style="width:60px"> minutes <span class="muted">problems that fix themselves sooner stay quiet; you also get a short all-clear</span></label>
@@ -940,6 +986,7 @@ function render(s) {
   renderRound(s);
   renderWork(s);
   renderNode(s);
+  liveView.state(s);
   renderChart(s);
   $("updated").textContent = "Updated " + clock(s.now_ms);
 }
@@ -1017,6 +1064,7 @@ function renderAlerts(s) {
   else if (so.up && so.proposal && so.proposal.ok === false) out.push(`<div class="alert bad"><span><b>Solo45:</b> your node rejected the pool's test block (${esc(so.proposal.result)}). Found blocks might be invalid, so point your miners at their backup pool until this is fixed.</span></div>`);
   if (so.up && so.sv2_proposal && so.sv2_proposal.ok === false) out.push(`<div class="alert bad"><span><b>Stratum V2:</b> your node rejected a block as Stratum V2 miners build it (${esc(so.sv2_proposal.result)}). Point the Stratum V2 miners at their backup pool, or at the Stratum V1 port, until this is fixed.</span></div>`);
   for (const m of s.miners) {
+    if ((m.crash || {}).start_ok === false && m.status !== "offline" && !m.ths) out.push(`<div class="alert bad"><span><b>${esc(m.name)}</b> is on, but its hardware didn't start (${esc(m.crash.start_step || "start")}: ${esc(m.crash.start_error || "no details")}). Unplug it for 10 seconds.</span></div>`);
     if (m.block_found) out.push(`<div class="alert found">🎉 ${esc(m.name)} reports a found block!</div>`);
     if (m.status === "offline" && !m.resting) out.push(`<div class="alert bad"><span><b>${esc(m.name)}</b> is not responding <span class="muted">(${esc(m.ip)})</span></span></div>`);
     else if (m.status === "warn") out.push(`<div class="alert"><span><b>${esc(m.name)}</b> ${esc(m.status_text)}</span></div>`);
@@ -1090,6 +1138,7 @@ function toggleMiner(row) {
   row.classList.toggle("open", open);
   row.setAttribute("aria-expanded", String(open));
   if (det && det.classList.contains("mdetail")) det.hidden = !open;
+  if (open) placeTemps();
 }
 $("miners").addEventListener("click", e => {
   const row = e.target.closest("tr.mrow");
@@ -1124,6 +1173,102 @@ $("miners").addEventListener("keydown", e => {
   const row = e.target.closest("tr.mrow");
   if (row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleMiner(row); }
 });
+
+// ---- a miner's temperatures and fan over a day or a week, in its details: fetched when they're opened, then every 5 min
+const tempBoxes = {};  // name -> {el, rows, at, w}: the element is kept while the table around it is rebuilt
+let tempDays = 1;
+function tempBox(name) {
+  const b = tempBoxes[name] ||= {el: Object.assign(document.createElement("div"), {className: "tchart"}), rows: null, at: 0, w: 0, pick: null};
+  if (!b.busy && Date.now() - b.at > 300000) {
+    b.busy = true;
+    fetch("api/temps?name=" + encodeURIComponent(name)).then(r => r.json()).then(j => { b.rows = j.rows || []; }).catch(() => { b.rows ||= []; })
+      .finally(() => { b.busy = false; b.at = Date.now(); drawTemps(name); });
+  }
+  return b;
+}
+function fitTemps(name) { const b = tempBoxes[name]; if (b && b.el.clientWidth && b.w !== b.el.clientWidth) drawTemps(name); }
+new ResizeObserver(() => { for (const n of openMiners) fitTemps(n); }).observe($("miners"));
+function placeTemps() {  // after the table was rebuilt or a miner was opened
+  $("miners").querySelectorAll("tr.mdetail:not([hidden])").forEach(tr => {
+    const slot = tr.querySelector(".tslot"), name = tr.dataset.for;
+    if (slot) { slot.appendChild(tempBox(name).el); fitTemps(name); }
+  });
+}
+function drawTemps(name) {
+  const b = tempBoxes[name], W = b.el.clientWidth;
+  if (!W) return;
+  b.w = W;
+  if (!b.rows) { b.el.innerHTML = `<span class="faint">Reading its temperatures…</span>`; return; }
+  const t1 = Date.now() / 1000, t0 = t1 - tempDays * 86400, rows = b.rows.filter(r => r[0] >= t0);
+  const has = (r, k) => r[3] && r[k] != null && (k === 4 || r[k] > 0);  // it answered, and this reading is there
+  const SER = [["Chip", 1, "var(--tc-chip)", "°"], ["VR", 2, "var(--tc-vr)", "°"], ["Fan", 4, "var(--muted)", "%"]]
+    .map(([label, k, c, u]) => ({label, k, c, u, vals: rows.filter(r => has(r, k)).map(r => r[k])})).filter(s => s.vals.length);
+  const btn = (d, text) => `<button class="btn small" type="button" data-days="${d}" aria-pressed="${tempDays === d}">${text}</button>`;
+  const head = `<div class="tc-head"><b>Temperature and fan</b><span class="grow"></span>${btn(1, "24 hours")}${btn(7, "7 days")}</div>`;
+  const wire = () => b.el.querySelectorAll("button[data-days]").forEach(k => { k.onclick = () => {
+    tempDays = +k.dataset.days;
+    for (const n of openMiners) if (tempBoxes[n]) drawTemps(n);
+    const again = b.el.querySelector(`button[data-days="${tempDays}"]`);
+    if (again) again.focus({preventScroll: true});
+  }; });
+  if (rows.length < 2 || !SER.length) { b.el.innerHTML = head + `<span class="faint">No readings to show yet: one is kept every 5 minutes.</span>`; wire(); return; }
+  const L = 34, R = 8, x = t => L + (t - t0) / (t1 - t0) * (W - L - R);
+  function plot(list, H, lo, hi, unit, ticks) {
+    const y = v => H - 6 - (v - lo) / (hi - lo) * (H - 14);
+    let out = ticks.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${v}${unit}</text>`).join("");
+    for (const s of list) {
+      let path = "", prev = null;
+      for (const r of rows) {  // a gap (switched off, not answering) stays a gap
+        if (!has(r, s.k)) { prev = null; continue; }
+        path += (prev && r[0] - prev < 3900 ? "L" : "M") + x(r[0]).toFixed(1) + " " + y(r[s.k]).toFixed(1);
+        prev = r[0];
+      }
+      out += `<path d="${path}" fill="none" stroke="${s.c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    }
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">${out}<line class="tc-x" y1="0" y2="${H}" stroke="var(--muted)" visibility="hidden"/></svg>`;
+  }
+  const temps = SER.filter(s => s.k !== 4), fan = SER.filter(s => s.k === 4), all = temps.flatMap(s => s.vals);
+  let html = "";
+  if (all.length) {
+    const min = Math.min(...all), max = Math.max(...all), span = max - min, st = span > 56 ? 20 : span > 20 ? 10 : 5;
+    const lo = Math.floor((min - 1) / st) * st, hi = Math.max(lo + st * 2, Math.ceil((max + 1) / st) * st);
+    html += plot(temps, 130, lo, hi, "°", Array.from({length: Math.round((hi - lo) / st) + 1}, (_, i) => lo + i * st));
+  }
+  if (fan.length) html += `<div class="tc-cap">Fan speed</div>` + plot(fan, 62, 0, 100, "%", [0, 50, 100]);
+  // time labels: every few hours for a day, every day or two for a week
+  const day = tempDays === 1, stepH = day ? (W > 520 ? 4 : 8) : (W > 520 ? 24 : 48), marks = [], d = new Date(t0 * 1000);
+  d.setHours(day ? Math.ceil((d.getHours() + 1) / stepH) * stepH : 24, 0, 0, 0);
+  for (; d / 1000 < t1; d.setHours(d.getHours() + stepH)) if (x(d / 1000) < W - 24 && x(d / 1000) > L + 10) marks.push(new Date(d));
+  html += `<svg width="${W}" height="16" viewBox="0 0 ${W} 16" aria-hidden="true">` + marks.map(m => `<text x="${x(m / 1000)}" y="12" text-anchor="middle">${day ? m.toLocaleTimeString([], {hour: "numeric"}) : m.toLocaleDateString([], {weekday: "short", day: "numeric"})}</text>`).join("") + `</svg>`;
+  const num = v => Math.round(v), avg = v => v.reduce((a, c) => a + c, 0) / v.length;
+  const table = `<table class="tc-table"><thead><tr><th class="first"></th><th class="r">Lowest</th><th class="r">Average</th><th class="r">Highest</th></tr></thead><tbody>`
+    + SER.map(s => `<tr><td class="first"><i class="tc-key" style="background:${s.c}"></i>${s.label}</td>${[Math.min(...s.vals), avg(s.vals), Math.max(...s.vals)].map(v => `<td class="r num">${num(v)}${s.u}</td>`).join("")}</tr>`).join("") + `</tbody></table>`;
+  b.el.innerHTML = head + `<div class="tc-read num"></div><div class="tc-plots">${html}</div>${table}`;
+  wire();
+  const read = b.el.querySelector(".tc-read"), plots = b.el.querySelector(".tc-plots");
+  function show() {  // the reading nearest to the pointer; without one, the newest
+    const r = b.pick == null ? rows[rows.length - 1] : rows.reduce((a, c) => Math.abs(c[0] - b.pick) < Math.abs(a[0] - b.pick) ? c : a);
+    plots.querySelectorAll(".tc-x").forEach(l => { l.setAttribute("visibility", b.pick == null ? "hidden" : "visible"); l.setAttribute("x1", x(r[0])); l.setAttribute("x2", x(r[0])); });
+    const when = new Date(r[0] * 1000).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"});
+    read.innerHTML = `<span class="muted">${b.pick == null ? "Latest, " : ""}${when}</span> ` + (r[3] ? SER.map(s => `<span><i class="tc-key" style="background:${s.c}"></i>${s.label} <b>${has(r, s.k) ? num(r[s.k]) + s.u : "—"}</b></span>`).join(" ") : `<span class="hot">not answering</span>`);
+  }
+  plots.onpointermove = plots.onpointerdown = e => { b.pick = t0 + (e.clientX - plots.getBoundingClientRect().left - L) / (W - L - R) * (t1 - t0); show(); };
+  plots.onpointerleave = () => { b.pick = null; show(); };
+  show();
+}
+setInterval(() => { if (!document.hidden && $("miners").offsetParent) for (const n of openMiners) tempBox(n); }, 60000);
+
+// a Bitaxe with our firmware (solo45-tune23 or newer) keeps a record of its crashes and of a start that went wrong
+function crashCells(m, d) {
+  const c = m.crash;
+  if (!c) return "";
+  const l = c.last, what = l ? `${esc(l.reason || "crash")}${l.task ? " in " + esc(l.task) : ""}${l.uptime != null ? `, after ${fmtDur(l.uptime)}` : ""}` : "";
+  const when = c.at ? ", " + new Date(c.at * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}) : "";
+  return d("Crashes", (!c.total ? "none" : c.new ? `<span class="hot">${c.new} new</span>${when}` : `${c.total} earlier, none new`) + (what && c.total ? `<div class="msub">${what}</div>` : ""))
+    + (c.start_ok === false ? d("Last start", `<span class="hot">failed: ${esc(c.start_step || "hardware")} ${esc(c.start_error || "")}</span>`)
+      : c.start_failed ? d("Last start", `OK after ${c.start_failed} failed ${c.start_failed > 1 ? "tries" : "try"}`) : "")
+    + (c.screen_off ? d("Screen", "not answering, mines without it") : "");
+}
 
 let minersHtml = "";
 function renderMiners(s) {
@@ -1176,6 +1321,7 @@ function renderMiners(s) {
         ${d("Shares", (m.accepted != null ? Number(m.accepted).toLocaleString() : "—") + rej)}
         ${d("Mining block", blk)}
         ${d("Uptime", m.uptime != null ? fmtDur(m.uptime) : "—")}
+        ${crashCells(m, d)}
         ${m.uptime_24h != null ? d("Online, 24 h", (m.uptime_24h * 100).toFixed(m.uptime_24h >= 0.999 ? 0 : 1) + "%") : ""}
         ${seen != null && !off ? d("Pool sees", Math.round(seen * 100) + "% of its work") : ""}
         ${d("Address", `<a href="http://${esc(m.ip)}" target="_blank" rel="noopener" style="color:var(--solo45)" class="sensitive">${esc(m.ip)}</a>`)}
@@ -1183,14 +1329,17 @@ function renderMiners(s) {
         ${off ? d("Switched off?", m.resting
           ? `<button class="btn small" data-rest="${esc(m.ip)}" data-act="unrest">Not resting</button>`
           : `<button class="btn small" data-rest="${esc(m.ip)}" data-act="rest" title="Off on purpose: no red banner and no phone alerts. Ends by itself when it answers again.">Mark as resting</button>`) : ""}
-      </div></td></tr>`);
+      </div><div class="tslot"></div></td></tr>`);
     }
   }
   const html = rows.join("");
   if (html !== minersHtml) {  // only rebuild when something changed, so keyboard focus isn't lost every update
     const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.miner;
     minersHtml = html;
+    const held = document.activeElement && document.activeElement.closest(".tchart") && document.activeElement;
     $("miners").innerHTML = html;
+    placeTemps();
+    if (held && held.isConnected) held.focus({preventScroll: true});
     if (focused) { const r = $("miners").querySelector(`tr.mrow[data-miner="${CSS.escape(focused)}"]`); if (r) r.focus({preventScroll: true}); }
   }
   $("minerCount").textContent = `${s.totals.online} of ${s.totals.count} online`;
@@ -1943,11 +2092,12 @@ function renderRound(s) {
   $("roundSince").textContent = r.since ? "since Refresh at " + new Date(r.since * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}) : "";
   $("roundRows").innerHTML = rows.length ? rows.map((m, i) => `<tr>
       <td class="first"><div class="mname">${i === 0 && m.best ? '<span class="pill leader">Leader</span> ' : ""}${esc(m.name)}</div></td>
-      <td class="r num"><b>${m.best ? fmtDiff(m.best) : '<span class="faint">none yet</span>'}</b></td>
+      <td class="r num"><b>${m.best ? fmtDiff(m.best) : '<span class="faint">none yet</span>'}</b>${m.typical ? `<div class="msub" title="${m.est ? "Partly an estimate: this round began before the dashboard counted each miner's work" : "The best share its work this round brings on average"}">typical ${m.est ? "~" : ""}${fmtDiff(m.typical)}</div>` : ""}</td>
+      <td${m.ratio != null ? ` title="${fmtRatio(m.ratio)} the typical best"` : ""}>${luckPill(m.tag)}</td>
       <td class="r num">${m.at ? new Date(m.at * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : "—"}</td>
       <td class="r num">${today[m.name] ? fmtDiff(today[m.name]) : "—"}</td>
       <td class="r num">${ever[m.name] ? fmtDiff(ever[m.name]) : "—"}</td></tr>`).join("")
-    : `<tr><td class="first faint" colspan="5">Waiting for the first shares…</td></tr>`;
+    : `<tr><td class="first faint" colspan="6">Waiting for the first shares…</td></tr>`;
   renderJourney("roundJourney", (s.journey || {}).round, s.now_ms, "this round's best share");
 }
 let roundArmed = false;
@@ -2014,12 +2164,22 @@ function renderNode(s) {
   const stat = (label, v, sub) => `<div class="stat"><div class="label">${label}</div><div class="v num">${v}</div><div class="s">${sub || ""}</div></div>`;
   const early = (n.adj_blocks_done || 0) < ADJ_MIN_BLOCKS;  // a few blocks into a period, the estimate is noise
   const chg = early ? null : n.adj_change_pct;
+  const net = n.network || {}, eh = v => (v / 1e6).toFixed(0) + " EH/s", pct = v => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1) + "%";
+  const versus = old => pct((net.ths_week / old - 1) * 100);
+  const T = s.totals, multi = Object.keys(T.by_pool || {}).length > 1 && T.by_pool[OWN] != null;  // as in the odds tile
+  const now = multi ? (T.odds_by_pool || {})[OWN] : T.odds, next = early ? null : multi ? (T.odds_next_by_pool || {})[OWN] : T.odds_next;
   $("nodeStats").innerHTML =
       stat("Your node", n.synced ? `<span style="color:var(--ok)">✓ synced</span>` : `<span class="hot">syncing</span>`,
            `block ${n.height.toLocaleString()} · ${n.peers_in} in / ${n.peers_out} out peers`)
     + stat("Next difficulty change", chg == null ? "—" : `<span style="color:${chg < 0 ? "var(--ok)" : "var(--warn)"}">${chg > 0 ? "+" : ""}${chg.toFixed(1)}%</span>`,
            early ? `in ${n.adj_blocks_left.toLocaleString()} blocks · estimate after ${ADJ_MIN_BLOCKS} blocks of the period (${n.adj_blocks_done || 0} so far)`
                  : `in ${n.adj_blocks_left.toLocaleString()} blocks (~${days(n.adj_eta_s)}) · blocks averaging ${n.adj_avg_min.toFixed(2)} min${chg < 0 ? " · easier for you" : ""}`)
+    + (now ? stat("Your odds after that change", next ? `${fmtPct(next.p_year)} a year` : "—",
+           next ? `now ${fmtPct(now.p_year)} · a day ${fmtPct(now.p_day)} → ${fmtPct(next.p_day)} · expected time ${fmtDur(now.expected_s)} → ${fmtDur(next.expected_s)}, at your present hashrate` : `now ${fmtPct(now.p_year)} a year`) : "")
+    + (net.ths_day ? stat("Network hashrate", eh(net.ths_day), `last ${net.day_blocks || 144} blocks, about a day${net.ths_week ? ` · 7-day average ${eh(net.ths_week)}` : ""}`) : "")
+    + (net.ths_week && net.ths_week_ago ? stat("Against a week ago", versus(net.ths_week_ago), `7-day averages: ${eh(net.ths_week)} now, ${eh(net.ths_week_ago)} then`
+           + (net.ths_month_ago ? ` · a month ago ${eh(net.ths_month_ago)} (${versus(net.ths_month_ago)})` : "")) : "")
+    + (net.day_s ? stat("Block time, last day", (net.day_s / net.day_blocks / 60).toFixed(1) + " min", `${net.day_blocks} blocks took ${(net.day_s / 3600).toFixed(1)} hours; 24 is on target`) : "")
     + stat("Next block (Solo45 template)", so.reward ? (so.reward / 1e8).toFixed(4) + " BTC" : "—",
            so.reward ? `${n.subsidy_now} BTC subsidy + ${(so.fees / 1e8).toFixed(4)} fees · ${so.txs} transactions` : "")
     + stat("Mempool", `${n.mempool_tx.toLocaleString()} tx`,
@@ -2037,6 +2197,7 @@ let feedBest = 0, acceptedTimes = [];
 const minerBest = {};  // each miner's best accepted share since this page opened (for the top 3)
 function addShares(list, live) {
   let changed = false;
+  const fresh = [];
   for (const s of list) {
     const key = s.seq + ":" + s.t;
     if (feedSeen.has(key)) continue;
@@ -2048,11 +2209,13 @@ function addShares(list, live) {
       if (live && s.share > (minerBest[s.worker] || 0)) minerBest[s.worker] = s.share;  // not the shares loaded with the page
     }
     feedRows.unshift(Object.assign({}, s, {best, fresh: live}));
+    if (live) fresh.push(s);
     changed = true;
   }
   feedRows.length = Math.min(feedRows.length, 80);
   if (feedSeen.size > 2000) { feedSeen.clear(); feedRows.forEach(s => feedSeen.add(s.seq + ":" + s.t)); }
-  if (changed) renderFeed();
+  if (changed) { renderFeed(); liveView.numbers(); }
+  liveView.shares(fresh);
 }
 function renderFeed() {
   const now = Date.now() / 1000;
@@ -2073,6 +2236,194 @@ function renderFeed() {
   feedRows.forEach(s => { s.fresh = false; });
 }
 
+// ---- the live view: a dot travels from each miner to the pool as its share comes in, bigger and brighter for a bigger
+// share. A new block sends a pulse from the node back to the miners; a found block goes on to the node. Drawn here from
+// the shares and blocks this page gets anyway, so it asks nothing more of the miners, the pool or the node.
+const liveView = (() => {
+  const cv = $("lvCanvas"), box = cv.parentElement, g = cv.getContext("2d");
+  let on = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  try { const v = localStorage.getItem("solo45-live"); if (v) on = v === "1"; } catch (e) {}
+  let W = 0, H = 0, small = false, miners = [], names = "", col = {}, colAt = 0, onScreen = true, raf = 0, lastT = 0, banner = null, nodeGlow = 0;
+  let dots = [], rings = [], pulses = [], sparks = [];
+  const FONT = " system-ui, -apple-system, 'Segoe UI', sans-serif";
+  const visible = () => !document.hidden && onScreen && cv.offsetParent !== null && W > 0;
+
+  function colors() {  // from the page's theme
+    if (colAt && performance.now() - colAt < 1000) return;
+    colAt = performance.now();
+    const cs = getComputedStyle(document.documentElement);
+    for (const k of ["bg", "panel", "line", "text", "muted", "faint", "bad", "lv1", "lv2", "lv3", "lv4", "lvblock", "lvnode"]) col[k] = cs.getPropertyValue("--" + k).trim();
+  }
+  function size() {
+    const w = box.clientWidth, d = Math.min(devicePixelRatio || 1, 2);
+    small = w < 600;
+    const h = Math.max(small ? 170 : 220, miners.length * (small ? 22 : 25) + 16);
+    if (!w || (w === W && h === H && cv.width === Math.round(w * d))) return;
+    W = w; H = h;
+    cv.width = Math.round(W * d); cv.height = Math.round(H * d); cv.style.height = H + "px"; g.setTransform(d, 0, 0, d, 0, 0);
+  }
+  const rowY = i => 8 + (i + .5) * (H - 16) / Math.max(1, miners.length);
+  const startX = () => small ? 92 : 172;
+  const pool = () => ({x: W * (small ? .67 : .62), y: H / 2, r: small ? 25 : 42});
+  const node = () => ({x: W - (small ? 30 : 64), y: H / 2, r: small ? 20 : 32});
+  function curve(i, t) {  // from miner i to the pool
+    const x0 = startX(), y0 = rowY(i), p = pool(), x1 = p.x - p.r, y1 = p.y + (y0 - p.y) * .1, mx = x0 + (x1 - x0) * .55, u = 1 - t;
+    return [u*u*u*x0 + 3*u*u*t*mx + 3*u*t*t*mx + t*t*t*x1, u*u*u*y0 + 3*u*u*t*y0 + 3*u*t*t*y1 + t*t*t*y1];
+  }
+  const look = d => d >= 1e9 ? [col.lv4, 7.5] : d >= 1e8 ? [col.lv3, 5.5] : d >= 1e6 ? [col.lv2, 4] : [col.lv1, 2.8];
+  function circle(x, y, r, fill, stroke, w) {
+    g.beginPath(); g.arc(x, y, Math.max(r, 0), 0, 7);
+    if (fill) { g.fillStyle = fill; g.fill(); }
+    if (stroke) { g.strokeStyle = stroke; g.lineWidth = w || 1; g.stroke(); }
+  }
+  function glowDot(x, y, r, c, a = 1) { g.globalAlpha = .22 * a; circle(x, y, r * 2.4, c); g.globalAlpha = a; circle(x, y, r, c); g.globalAlpha = 1; }
+  function say(text, c, secs) {
+    const b = banner = {text, c, t: secs};
+    if (!on) { still(); setTimeout(() => { if (banner === b) { banner = null; still(); } }, secs * 1000); }
+  }
+  function burst(x, y, c, n) {
+    for (let k = small ? n / 2 : n; k > 0; k--) { const a = Math.random() * 7, v = 40 + Math.random() * 170; sparks.push({x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, l: 1, c}); }
+  }
+  function arrive(d) {
+    if (d.bad) return;  // a rejected share fades out at the pool
+    const p = pool();
+    rings.push({r: p.r, a: d.diff >= 1e9 ? 1 : d.diff >= 1e6 ? .55 : .25, c: d.c, w: d.diff >= 1e9 ? 4 : 1.5});
+    if (d.block) pulses.push({win: true, t: 0, name: d.m.name});
+    else if (d.diff >= 1e9) { burst(p.x, p.y, d.c, 34); say(d.m.name + " found " + fmtDiff(d.diff) + "!", d.c, 3); }
+  }
+
+  function draw(dt) {
+    colors();
+    g.clearRect(0, 0, W, H);
+    const p = pool(), n = node(), x0 = startX(), way = n.x - n.r - p.x - p.r;
+    g.lineWidth = 1; g.strokeStyle = col.line;
+    miners.forEach((m, i) => {
+      g.beginPath();
+      for (let k = 0; k <= 24; k++) { const [x, y] = curve(i, k / 24); k ? g.lineTo(x, y) : g.moveTo(x, y); }
+      g.stroke();
+    });
+    g.beginPath(); g.moveTo(p.x + p.r, p.y); g.lineTo(n.x - n.r, n.y); g.setLineDash([3, 5]); g.strokeStyle = col.faint; g.lineWidth = 2; g.stroke(); g.setLineDash([]);
+    g.textBaseline = "middle";
+    miners.forEach((m, i) => {
+      const y = rowY(i);
+      g.font = (small ? "11.5px" : "13px") + FONT; g.textAlign = "left"; g.fillStyle = col.text;
+      g.fillText(m.name, 0, y, small ? x0 - 12 : m.ths ? x0 - 90 : x0 - 14);
+      if (!small && m.ths) { g.textAlign = "right"; g.fillStyle = col.muted; g.font = "12px" + FONT; g.fillText(fmtTH(m.ths), x0 - 14, y); }
+      circle(x0 - 4, y, 3, col.faint);
+      m.glow = Math.max(0, (m.glow || 0) - dt * 1.3);
+      if (m.glow > 0) glowDot(x0 - 4, y, 4, m.c, m.glow);
+    });
+    dots = dots.filter(d => {
+      const i = miners.indexOf(d.m);
+      if (i < 0) return false;
+      if (d.wait > 0) { d.wait -= dt; return true; }
+      if (!d.t) { d.m.glow = 1; d.m.c = d.c; }
+      d.t += dt * d.sp;
+      if (d.t >= 1) { arrive(d); return false; }
+      const a = d.bad ? Math.min(1, (1 - d.t) * 3) : 1;
+      for (let k = small ? 4 : 8; k > 0; k--) { const t = d.t - k * .014; if (t > 0) { const [x, y] = curve(i, t); g.globalAlpha = .32 * (1 - k / 9) * a; circle(x, y, d.r * (1 - k * .07), d.c); } }
+      const [x, y] = curve(i, d.t); glowDot(x, y, d.r, d.c, a);
+      return true;
+    });
+    rings = rings.filter(r => { r.r += dt * 70; r.a -= dt * 1.1; if (r.a <= 0) return false; g.globalAlpha = r.a; circle(p.x, p.y, r.r, null, r.c, r.w); g.globalAlpha = 1; return true; });
+    pulses = pulses.filter(q => {
+      q.t += dt * (q.win ? .7 : 1.1);
+      if (q.win) {  // your block, on its way to the node
+        if (q.t >= 1) { nodeGlow = 1; burst(n.x, n.y, col.lvblock, 130); burst(p.x, p.y, col.lv3, 60); say("BLOCK FOUND by " + q.name + "!", col.lvblock, 7); return false; }
+        glowDot(p.x + p.r + way * q.t, p.y, 10, col.lvblock);
+      } else if (q.t < .4) glowDot(n.x - n.r - way * (q.t / .4), n.y, 7, col.lvnode);
+      else if (q.t < 1) { const u = 1 - (q.t - .4) / .6; miners.forEach((m, i) => { const [x, y] = curve(i, u); glowDot(x, y, 3, col.lvnode); }); }
+      else { miners.forEach(m => { m.glow = 1; m.c = col.lvnode; }); return false; }
+      return true;
+    });
+    circle(p.x, p.y, p.r, col.panel, col.lv3, small ? 3 : 4);
+    g.textAlign = "center"; g.fillStyle = col.lv3; g.font = "800 " + (small ? 21 : 34) + "px" + FONT; g.fillText("45", p.x, p.y + 1);
+    g.font = "12px" + FONT; g.fillStyle = col.muted; g.fillText(OWN, p.x, p.y + p.r + 16);
+    nodeGlow = Math.max(0, nodeGlow - dt * .6);
+    if (nodeGlow) { g.globalAlpha = nodeGlow * .35; circle(n.x, n.y, n.r * 1.6, col.lvnode); g.globalAlpha = 1; }
+    circle(n.x, n.y, n.r, col.panel, col.lvnode, small ? 2.5 : 3);
+    g.fillStyle = col.lvnode; g.font = "700 " + (small ? 17 : 26) + "px" + FONT; g.fillText("\u20BF", n.x, n.y + 1);
+    g.font = "12px" + FONT; g.fillStyle = col.muted; g.fillText(small ? "Node" : "Your node", n.x, n.y + n.r + 16);
+    sparks = sparks.filter(s => { s.l -= dt * .8; if (s.l <= 0) return false; s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 60 * dt; g.globalAlpha = s.l; circle(s.x, s.y, 2.2, s.c); g.globalAlpha = 1; return true; });
+    if (banner && on && (banner.t -= dt) <= 0) banner = null;
+    if (banner) {
+      g.font = "700 " + (small ? 14 : 20) + "px" + FONT;
+      const w = Math.min(W - 4, g.measureText(banner.text).width + 28), x = Math.min(Math.max(p.x, w / 2 + 2), W - w / 2 - 2), y = Math.max(20, p.y - p.r - (small ? 46 : 60));
+      g.globalAlpha = Math.min(1, banner.t * 2); g.fillStyle = col.bg; g.strokeStyle = banner.c; g.lineWidth = 2;
+      g.beginPath(); g.roundRect(x - w / 2, y - 18, w, 36, 10); g.fill(); g.stroke();
+      g.fillStyle = col.text; g.fillText(banner.text, x, y + 1, w - 20); g.globalAlpha = 1;
+    }
+  }
+  const busy = () => dots.length || rings.length || pulses.length || sparks.length || banner || nodeGlow > 0 || miners.some(m => m.glow > 0);
+  function frame(t) {
+    raf = 0;
+    if (!on || !visible()) return;
+    if (!small || t - lastT >= 30) {  // a phone gets at most 30 pictures a second
+      const dt = Math.max(0, Math.min((t - lastT) / 1000, .1));
+      lastT = t;
+      draw(dt);
+      if (!busy()) return;  // nothing moves: rest until the next share
+    }
+    raf = requestAnimationFrame(frame);
+  }
+  function wake() { if (on && !raf && visible()) { lastT = performance.now(); raf = requestAnimationFrame(frame); } }
+  function still() { if (visible() && !raf) draw(0); }  // one picture, nothing moving
+  function clear() { dots = []; rings = []; pulses = []; sparks = []; banner = null; nodeGlow = 0; miners.forEach(m => { m.glow = 0; }); }
+
+  function label() {
+    $("lvToggle").textContent = "Animation: " + (on ? "on" : "off");
+    $("lvToggle").setAttribute("aria-pressed", String(on));
+  }
+  $("lvToggle").onclick = () => {
+    on = !on;
+    try { localStorage.setItem("solo45-live", on ? "1" : "0"); } catch (e) {}
+    clear(); label(); still();
+  };
+  label();
+  document.addEventListener("visibilitychange", () => { if (document.hidden) clear(); else still(); });
+  new IntersectionObserver(es => { onScreen = es[es.length - 1].isIntersecting; if (onScreen) { still(); wake(); } }).observe(cv);
+  new ResizeObserver(() => { size(); still(); wake(); }).observe(box);
+  $("themeBtn").addEventListener("click", () => { colAt = 0; still(); });
+
+  return {
+    state(s) {  // the miners on this pool, fastest first; the order only changes when one joins or leaves
+      const list = {};
+      for (const m of s.miners || []) if (m.pool === OWN && m.status !== "offline") list[m.name.toLowerCase()] = {name: m.name, ths: m.ths || 0};
+      for (const w of (s.solo45 || {}).workers || []) if (w.name) list[w.name.toLowerCase()] ||= {name: w.name, ths: (w.hashrate_1h || 0) / 1e12};
+      const key = Object.keys(list).sort().join("\n");
+      if (key !== names) {
+        names = key;
+        const old = Object.fromEntries(miners.map(m => [m.name.toLowerCase(), m]));
+        miners = Object.entries(list).sort((a, b) => b[1].ths - a[1].ths).slice(0, 40).map(([k, m]) => Object.assign(old[k] || {}, m));
+      } else for (const m of miners) m.ths = list[m.name.toLowerCase()].ths;
+      $("lvHeight").textContent = s.tip ? (s.tip.height + 1).toLocaleString() : "—";
+      this.numbers();
+      size(); still();
+    },
+    numbers() {
+      const t = Date.now() / 1000, last = feedRows.find(x => !x.rejected), top = Object.entries(minerBest).sort((a, b) => b[1] - a[1])[0];
+      $("lvRate").textContent = acceptedTimes.filter(x => t - x < 60).length;
+      $("lvLast").textContent = last ? fmtDiff(last.share) : "—"; $("lvLastBy").textContent = last ? last.worker : "\u00a0";
+      $("lvBest").textContent = top ? fmtDiff(top[1]) : "—"; $("lvBestBy").textContent = top ? top[0] : "\u00a0";
+    },
+    shares(list) {
+      if (!list.length || !visible()) return;
+      colors();
+      const t0 = Math.min(...list.map(s => s.t));
+      for (const s of list) {
+        const m = miners.find(x => x.name.toLowerCase() === String(s.worker).toLowerCase());
+        if (!m) continue;
+        const [c, r] = s.rejected ? [col.bad, 2.8] : s.block ? [col.lvblock, 9] : look(s.share);
+        // they come in batches, once a second: each keeps its own moment in it
+        if (on && dots.length < 300) dots.push({m, t: 0, wait: Math.min(1, s.t - t0), diff: s.share, c, r, block: s.block, bad: !!s.rejected, sp: .62 + Math.random() * .16});
+        else if (!on && s.block) say("BLOCK FOUND by " + m.name + "!", c, 7);
+        else if (!on && !s.rejected && s.share >= 1e9) say(m.name + " found " + fmtDiff(s.share) + "!", c, 5);
+      }
+      wake();
+    },
+    block() { if (on && visible()) { nodeGlow = 1; pulses.push({t: 0}); wake(); } },
+  };
+})();
 
 function renderBlocks(s) {
   const sw = s.switch;
@@ -2163,6 +2514,7 @@ function connect() {
   es.addEventListener("block", e => {
     const b = hide(JSON.parse(e.data));
     if (state) { state.tip = b; state.blocks = [b, ...state.blocks.filter(x => x.hash !== b.hash)]; render(state); }
+    liveView.block();
   });
   es.addEventListener("shares", e => addShares(hide(JSON.parse(e.data)), true));
   es.onerror = () => setLive(false, "reconnecting…");
