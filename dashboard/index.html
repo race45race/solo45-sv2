@@ -1253,7 +1253,11 @@ function drawTemps(name) {
     read.innerHTML = `<span class="muted">${b.pick == null ? "Latest, " : ""}${when}</span> ` + (r[3] ? SER.map(s => `<span><i class="tc-key" style="background:${s.c}"></i>${s.label} <b>${has(r, s.k) ? num(r[s.k]) + s.u : "—"}</b></span>`).join(" ") : `<span class="hot">not answering</span>`);
   }
   plots.onpointermove = plots.onpointerdown = e => { b.pick = t0 + (e.clientX - plots.getBoundingClientRect().left - L) / (W - L - R) * (t1 - t0); show(); };
-  plots.onpointerleave = () => { b.pick = null; show(); };
+  plots.onpointerleave = e => {  // the table's refresh takes the chart out and puts it back: the pointer is still on it then
+    const r = plots.getBoundingClientRect();
+    if (e.pointerType === "mouse" && e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom) return;
+    b.pick = null; show();
+  };
   show();
 }
 setInterval(() => { if (!document.hidden && $("miners").offsetParent) for (const n of openMiners) tempBox(n); }, 60000);
@@ -2165,6 +2169,7 @@ function renderNode(s) {
   const early = (n.adj_blocks_done || 0) < ADJ_MIN_BLOCKS;  // a few blocks into a period, the estimate is noise
   const chg = early ? null : n.adj_change_pct;
   const net = n.network || {}, eh = v => (v / 1e6).toFixed(0) + " EH/s", pct = v => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1) + "%";
+  const oneIn = p => p < 0.1 ? "1 in " + Number((1 / p).toPrecision(3)).toLocaleString() : fmtPct(p);
   const versus = old => pct((net.ths_week / old - 1) * 100);
   const T = s.totals, multi = Object.keys(T.by_pool || {}).length > 1 && T.by_pool[OWN] != null;  // as in the odds tile
   const now = multi ? (T.odds_by_pool || {})[OWN] : T.odds, next = early ? null : multi ? (T.odds_next_by_pool || {})[OWN] : T.odds_next;
@@ -2175,7 +2180,7 @@ function renderNode(s) {
            early ? `in ${n.adj_blocks_left.toLocaleString()} blocks · estimate after ${ADJ_MIN_BLOCKS} blocks of the period (${n.adj_blocks_done || 0} so far)`
                  : `in ${n.adj_blocks_left.toLocaleString()} blocks (~${days(n.adj_eta_s)}) · blocks averaging ${n.adj_avg_min.toFixed(2)} min${chg < 0 ? " · easier for you" : ""}`)
     + (now ? stat("Your odds after that change", next ? `${fmtPct(next.p_year)} a year` : "—",
-           next ? `now ${fmtPct(now.p_year)} · a day ${fmtPct(now.p_day)} → ${fmtPct(next.p_day)} · expected time ${fmtDur(now.expected_s)} → ${fmtDur(next.expected_s)}, at your present hashrate` : `now ${fmtPct(now.p_year)} a year`) : "")
+           next ? `now ${fmtPct(now.p_year)} · a day ${oneIn(now.p_day)} → ${oneIn(next.p_day)} · expected time ${fmtDur(now.expected_s)} → ${fmtDur(next.expected_s)}, at your present hashrate` : `now ${fmtPct(now.p_year)} a year`) : "")
     + (net.ths_day ? stat("Network hashrate", eh(net.ths_day), `last ${net.day_blocks || 144} blocks, about a day${net.ths_week ? ` · 7-day average ${eh(net.ths_week)}` : ""}`) : "")
     + (net.ths_week && net.ths_week_ago ? stat("Against a week ago", versus(net.ths_week_ago), `7-day averages: ${eh(net.ths_week)} now, ${eh(net.ths_week_ago)} then`
            + (net.ths_month_ago ? ` · a month ago ${eh(net.ths_month_ago)} (${versus(net.ths_month_ago)})` : "")) : "")
