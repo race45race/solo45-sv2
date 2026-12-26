@@ -89,7 +89,11 @@ def main():
         with open(os.path.join(DATA, "blocks_found.jsonl"), "a") as f:
             f.write(json.dumps({"height": 1, "hash": OLD_HASH, "worker": "old", "ip": "", "address": addr, "diff": 1,
                                 "value": 0, "at": 0, "result": "sending", "hex": "00"}) + "\n")
-        subprocess.Popen([f"{BIN}/bitcoind", "-regtest", f"-datadir={NODE_DIR}", "-daemon"], stdout=subprocess.DEVNULL)
+        for _ in range(60):  # the old node holds its folder until it is really gone, which takes a while on a busy disk
+            if not subprocess.run([f"{BIN}/bitcoind", "-regtest", f"-datadir={NODE_DIR}", "-daemon"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                break
+            time.sleep(1)
         core = start_core(env)  # starts while the node is still coming up: it waits for it
         t0 = time.time()
         tip = None
