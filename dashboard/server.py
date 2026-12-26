@@ -823,7 +823,7 @@ def track_fans(result, t):
     rec = S["fans"].setdefault(result["name"], {"seen": [], "since": None})
     rec["seen"] = sorted(set(rec["seen"]) | {i for i, v in enumerate(rpms) if v > 0})
     still = [i for i in rec["seen"] if i < len(rpms) and not rpms[i]]
-    told = (result.get("fan") or 0) >= FAN_ON_PCT and (result.get("kind") != "braiins" or (result.get("ths") or 0) > 0)
+    told = (result.get("fan") or 0) >= FAN_ON_PCT and (result.get("kind") not in ("braiins", "mara") or (result.get("ths") or 0) > 0)
     if not still or not told:
         rec["since"] = None
         return
@@ -947,9 +947,46 @@ def hottest(stats, prefix):
     return max(vals) if vals else None
 
 
+def finite(v):
+    """A plain number from a miner's JSON, None for anything else."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def mara_web(ip):
+    """What MARA firmware tells only on its web pages, which need no login for reading: the watts, the fans and each
+    hashboard. A page that can't be read, or looks different, just leaves its values out."""
+    out = {"power": None, "power_source": None, "fan": None, "fan_rpms": None, "boards": None}
+    try:
+        brief = http_json("http://%s/kaonsu/v1/brief" % ip, timeout=2)
+        watts = finite(brief.get("power_consumption_estimated"))
+        if watts and watts > 0:
+            out["power"] = watts
+            out["power_source"] = "psu" if str(brief.get("power_source")).upper() == "PSU" else "estimate"
+    except Exception:
+        return out  # older firmware or no answer: don't wait for the other two
+    try:
+        fans = http_json("http://%s/kaonsu/v1/fans" % ip, timeout=2)
+        out["fan"] = finite(fans.get("percent"))
+        out["fan_rpms"] = fan_rpms(*(f.get("current_speed") for f in fans["fans"]))
+    except Exception:
+        pass
+    try:
+        boards = []
+        for b in http_json("http://%s/kaonsu/v1/hashboards" % ip, timeout=2)["hashboards"]:
+            ghs = finite(b.get("hashrate_realtime_10m"))
+            boards.append({"n": str(b.get("index")), "ths": ghs / 1000 if ghs is not None else None,
+                           "mhz": finite(b.get("frequency_average")), "power": finite(b.get("power_consumption_estimated")),
+                           "errors": finite(b.get("hardware_error_count")), "chips": finite(b.get("asic_num")),
+                           "chips_ideal": finite(b.get("asic_num_ideal"))})
+        out["boards"] = boards or None
+    except Exception:
+        pass
+    return out
+
+
 def poll_mara(ip):
-    """MARA firmware (MaraFW, e.g. on a MARA control board): CGMiner-style API with hashrates in GH/s
-    and no power reading. Read-only, like the others."""
+    """MARA firmware (MaraFW, e.g. on a MARA control board): CGMiner-style API with hashrates in GH/s; the watts,
+    fans and hashboards come from its web pages. Read-only, like the others."""
     summary = cgminer(ip, "summary")
     if "kaonsu" not in str((summary.get("STATUS") or [{}])[0].get("Description", "")):
         raise ValueError("not MARA firmware")
@@ -964,6 +1001,7 @@ def poll_mara(ip):
         hp = active.get("URL", "").replace("stratum+tcp://", "").rsplit(":", 1)
         host, port = hp[0], (hp[1] if len(hp) > 1 else "")
         user = active.get("User", "")
+    web = mara_web(ip)
     return {
         "kind": "mara",
         "name": user.split(".", 1)[1] if "." in user else ip,
@@ -974,8 +1012,11 @@ def poll_mara(ip):
         "expected_ths": None,
         "temp": hottest(st, "temp_chip"),
         "temp2": hottest(st, "temp_pcb"),
-        "power": None,  # MARA's API doesn't report it (only its web page does)
-        "fan": None,
+        "power": web["power"],
+        "power_source": web["power_source"],
+        "fan": web["fan"],
+        "fan_rpms": web["fan_rpms"],
+        "boards": web["boards"],
         "best": as_num(summ.get("Best Share")),
         "best_session": None,
         "accepted": summ.get("Accepted"),
@@ -2635,9 +2676,11 @@ def temps_view(name, now=None):
 
 def sample_temps(now):
     """Every 5 minutes: each miner's chip and VR temperature, whether it answered, its fan speed and
-    a Braiins OS miner's chip errors (lock held)."""
+    a Braiins OS miner's chip errors (lock held). The history goes by name: after a miner gets a new address (or
+    another control board), its old entry stays offline for a day and must not write into the running one's."""
+    running = {m["name"] for m in S["miners"].values() if m.get("ok") and "name" in m}
     for m in S["miners"].values():
-        if "name" not in m:
+        if "name" not in m or (not m.get("ok") and m["name"] in running):
             continue
         rows = S["temps"].setdefault(m["name"], [])
         fan = m.get("fan")

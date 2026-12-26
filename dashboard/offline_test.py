@@ -175,11 +175,53 @@ try:
     server.poll_mara("10.9.9.11")
 except ValueError:
     _not_mara = True
+_mara_web = {
+    "brief": {"power_consumption_estimated": 2490, "power_source": "PSU", "hashrate_unit": "GH/s"},
+    "fans": {"percent": 31, "fans": [{"current_speed": 2760, "max_speed": 6809}, {"current_speed": 0, "max_speed": 6832}]},
+    "hashboards": {"hashboards": [{"index": 0, "asic_num": 108, "asic_num_ideal": 108, "frequency_average": 310.79, "hashrate_realtime_10m": 42730.7,
+                                   "power_consumption_estimated": 829.75, "hardware_error_count": 0},
+                                  {"index": 1, "asic_num": 107, "asic_num_ideal": 108, "frequency_average": None, "hashrate_realtime_10m": "x",
+                                   "power_consumption_estimated": True, "hardware_error_count": 1}]},
+}
+_asked = []
+
+
+def _mara_http(url, timeout=3, headers=None):
+    if "/kaonsu/v1/" not in url:
+        return _fake_http(url)
+    _asked.append(url.rsplit("/", 1)[1])
+    page = _mara_web[_asked[-1]]
+    if isinstance(page, Exception):
+        raise page
+    return page
+
+
+server.http_json = _mara_http
+_mw = server.poll_mara("10.9.9.10")
+_mara_web["brief"]["power_source"] = "Estimated"
+_mw_est = server.poll_mara("10.9.9.10")
+_mara_web["fans"] = {"fans": "?"}
+_mara_web["hashboards"] = ["?"]
+_mw_odd = server.poll_mara("10.9.9.10")
+_mara_web["brief"] = TimeoutError()
+_asked.clear()
+_mw_off = server.poll_mara("10.9.9.10")
+_asked_off = list(_asked)
+_mara_web["brief"] = {"power_consumption_estimated": 0, "power_source": "PSU"}
+_mw_zero = server.poll_mara("10.9.9.10")
 server.http_json, server.cgminer = _real_http, _real_cgminer
 check("MARA firmware is read in TH/s with its name, pool and temperatures", _m["kind"] == "mara" and _m["name"] == "S19KPro"
       and abs(_m["ths"] - 100.0555) < 1e-6 and abs(_m["ths_long"] - 100.0775) < 1e-6 and _m["temp"] == 58 and _m["temp2"] == 53
       and _m["pool"] == "Solo45" and _m["on_fallback"] is False and _m["power"] is None and _not_mara,
       str({k: _m.get(k) for k in ("kind", "name", "ths", "temp", "temp2", "pool")}))
+check("MARA firmware's web pages give the watts, the fans and each hashboard", _mw["power"] == 2490 and _mw["power_source"] == "psu"
+      and _mw_est["power_source"] == "estimate" and _mw["fan"] == 31 and _mw["fan_rpms"] == [2760, 0] and _mw["ths"] == _m["ths"]
+      and _mw["boards"][0] == {"n": "0", "ths": 42.7307, "mhz": 310.79, "power": 829.75, "errors": 0, "chips": 108, "chips_ideal": 108}
+      and _mw["boards"][1] == {"n": "1", "ths": None, "mhz": None, "power": None, "errors": 1, "chips": 107, "chips_ideal": 108},
+      str({k: _mw.get(k) for k in ("power", "power_source", "fan", "fan_rpms", "boards")}))
+check("a MARA miner is still read when its web pages don't answer or look different", _mw_odd["power"] == 2490 and _mw_odd["fan_rpms"] is None
+      and _mw_odd["boards"] is None and _mw_off["power"] is None and _mw_off["ths"] == _m["ths"] and _asked_off == ["brief"]
+      and _mw_zero["power"] is None and _mw_zero["power_source"] is None, str((_mw_odd["boards"], _mw_off["power"], _asked_off)))
 _s17 = {
     "version": {"VERSION": [{"BMMiner": "1.0.0", "API": "3.1", "Miner": "19.10.1.3", "Type": "Antminer S17 Pro"}]},
     "summary": {"STATUS": [{"Description": "cgminer 1.0.0"}],
@@ -933,6 +975,21 @@ check("temperature history: every 5 min for a day, every 30 for the week",
       and _rows[0][0] >= _end - 7 * 86400 and len(_ex["temp_trend"]) <= 60 and _ex["uptime_24h"] == 1.0,
       str((len(_rows), len(_ex["temp_trend"]))))
 
+# a new address or control board: the old entry with the same name stays offline for a day and writes no history
+with server.lock:
+    server.S["temps"] = {}
+    server.S["miners"] = {"10.0.0.7": {"name": "Swap", "temp": 67.5, "temp2": 52, "ok": False, "fan": 36},
+                          "10.0.0.8": {"name": "Swap", "temp": 80, "temp2": 75, "ok": True, "fan": 31}}
+    server.sample_temps(_T)
+    _sw1 = json.loads(json.dumps(server.S["temps"]))
+    server.S["miners"]["10.0.0.8"]["ok"] = False
+    server.S["miners"].pop("10.0.0.7")
+    server.sample_temps(_T + 300)
+    _sw2 = json.loads(json.dumps(server.S["temps"]))
+    server.S["temps"], server.S["miners"] = _sv_t, _sv_m
+check("temperature history: a miner's old, offline entry doesn't write into the running one's", _sw1 == {"Swap": [[int(_T), 80, 75, 1, 31]]}
+      and [r[3] for r in _sw2["Swap"]] == [1, 0], str((_sw1, _sw2)))
+
 # the network's numbers: asked once per block, and the odds after the coming difficulty change
 _sv_rpc, _calls = server.rpc, []
 
@@ -1047,8 +1104,8 @@ _f = [_fan_look((1500, 1100), 2000), _fan_look((1500, 0), 2010), _fan_look((1500
 check("... one of two fans is named so, and no reading is no warning", _f[2][0] == "1 of its 2 fans isn't turning" and _f[3] == ("Hashing", []), str(_f))
 server.S["fans"] = {}
 _bf = [_fan_look((2700, 0), 0, kind="braiins"), _fan_look((2700, 2700), 10, kind="braiins"), _fan_look((0, 0), 20, kind="braiins", ths=0),
-       _fan_look((0, 0), 900, kind="braiins", ths=0)]
-check("... and a stopped Braiins OS miner's fans may stand still", all(x == ("Hashing", []) for x in _bf), str(_bf))
+       _fan_look((0, 0), 900, kind="braiins", ths=0), _fan_look((0, 0), 1300, kind="mara", ths=0)]
+check("... and a stopped Braiins OS or MARA miner's fans may stand still", all(x == ("Hashing", []) for x in _bf), str(_bf))
 server.S["fans"] = {}
 
 # Braiins OS metrics page: the PSU's measured watts and voltage (0 W = this PSU doesn't report watts)
