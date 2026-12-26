@@ -2,12 +2,14 @@
 """The dashboard's checks that need no Bitcoin node and no miners (GitHub runs them inside the image on x86 and ARM).
 python offline_test.py -> exit code 0 if all pass."""
 import asyncio
+import gzip
 import hashlib
 import io
 import json
 import os
 import platform
 import random
+import re
 import struct
 import sys
 import tempfile
@@ -925,7 +927,7 @@ with server.lock:
     server.S["temps"], server.S["miners"] = _sv_t, _sv_m
 check("temperature history: fan speed too, old samples still read, a miner gone for a week dropped",
       _t1 == {"AxeT": [[int(_T - 600), 55, 65, 1], [int(_T), 60.5, 70, 1, 48]], "NoFan": [[int(_T), 60, None, 0, None]]}
-      and _tv[0] == [int(_T - 600), 55, 65, 1, None] and server.temps_view("nobody") ["rows"] == [], str((_t1, _tv)))
+      and _tv[0] == [int(_T - 600), 55, 65, 1, None, None] and server.temps_view("nobody") ["rows"] == [], str((_t1, _tv)))
 check("temperature history: every 5 min for a day, every 30 for the week",
       285 <= sum(r[0] >= _end - 86400 for r in _rows) <= 290 and 570 <= len(_rows) <= 582
       and _rows[0][0] >= _end - 7 * 86400 and len(_ex["temp_trend"]) <= 60 and _ex["uptime_24h"] == 1.0,
@@ -1026,12 +1028,57 @@ with server.lock:
 check("network difficulty: a miner on another chain can't change it while Solo45 answers", _kept == 148e12 and _fallback == 147e12,
       str((_kept, _fallback)))
 
+# a fan that stops: only one seen turning counts, only while it is told to turn, after 5 minutes; a restart keeps what is known
+def _fan_look(rpms, t, fan=30, **kw):
+    r = dict({"name": "HexF", "kind": "bitaxe", "ok": True, "temp": 50, "ths": 4.0, "fan": fan, "fan_rpms": server.fan_rpms(*rpms)}, **kw)
+    with server.lock:
+        server.track_fans(r, t)
+    st = server.miner_status(r, None)
+    return st[1], list(server.notify_conditions({"miners": [dict(r, ip="10.0.0.6", status=st[0], status_text=st[1])]}))
+
+
+server.S["fans"] = {}
+_f = [_fan_look((0, 0), 0), _fan_look((0, 0), 1000), _fan_look((0, 926), 1010), _fan_look((0, 0), 1020), _fan_look((0, 0), 1200)]
+check("a fan never seen turning, a second one that isn't there, and the first 5 minutes: nothing", all(x == ("Hashing", []) for x in _f), str(_f))
+_f = [_fan_look((0, 0), 1330), _fan_look((0, 0), 1340, fan=10), _fan_look((0, 0), 1350), _fan_look((0, 0), 1700), _fan_look((0, 900), 1710)]
+check("... then a warning and an alert, ended by a slow setting or by the fan turning again", [x[0] for x in _f] == [
+    "Fan isn't turning", "Hashing", "Hashing", "Fan isn't turning", "Hashing"] and _f[0][1] == ["fan:HexF"] and _f[4][1] == [], str(_f))
+_f = [_fan_look((1500, 1100), 2000), _fan_look((1500, 0), 2010), _fan_look((1500, 0), 2400), _fan_look((None, None), 2410)]
+check("... one of two fans is named so, and no reading is no warning", _f[2][0] == "1 of its 2 fans isn't turning" and _f[3] == ("Hashing", []), str(_f))
+server.S["fans"] = {}
+_bf = [_fan_look((2700, 0), 0, kind="braiins"), _fan_look((2700, 2700), 10, kind="braiins"), _fan_look((0, 0), 20, kind="braiins", ths=0),
+       _fan_look((0, 0), 900, kind="braiins", ths=0)]
+check("... and a stopped Braiins OS miner's fans may stand still", all(x == ("Hashing", []) for x in _bf), str(_bf))
+server.S["fans"] = {}
+
 # Braiins OS metrics page: the PSU's measured watts and voltage (0 W = this PSU doesn't report watts)
 _m = server.parse_braiins_metrics(
     '# HELP miner_power Metrics\nminer_power{socket="N/A",type="estimated"} 1953.4 1792096564103\n'
     'miner_power{socket="N/A",type="psu"} 2115 1792096564103\n'
     'shared_psu_voltage{type="feedback"} 12.8545 1792096564103\nshared_psu_voltage{type="setpoint"} 12.79 1792096564103\n')
 _m0 = server.parse_braiins_metrics('miner_power{socket="N/A",type="psu"} 0 1\n')
+_defs = re.findall(r"(?m)^(?:def|class) (\w+)", open(server.__file__).read())  # a second http_text once broke the Braiins page
+check("no function of the dashboard is defined twice", len(_defs) == len(set(_defs)), str({n for n in _defs if _defs.count(n) > 1}))
+
+
+class _Page:
+    headers = {"Content-Encoding": "gzip"}
+    __enter__, __exit__ = (lambda self: self), (lambda self, *a: False)
+    read = staticmethod(lambda n: gzip.compress(b'miner_power{socket="N/A",type="psu"} 2115 1\n'))
+
+
+_real_open, server.urllib.request.urlopen = server.urllib.request.urlopen, lambda *a, **k: _Page()
+_gz = server.parse_braiins_metrics(server.http_text("http://10.9.9.31:8081/metrics"))
+server.urllib.request.urlopen = _real_open
+check("Braiins metrics page: read although it always comes compressed", _gz["psu_w"] == 2115.0, str(_gz))
+_ch = "".join('chip_hashrate{chip_addr="%03d",chip_in_domain="00",hashboard="%s",type="%s",voltage_domain="00"} %s 1\n' % c for c in (
+    (0, "1", "valid", "9.5e11"), (0, "1", "error", "5e10"), (1, "1", "valid", "5e11"), (1, "1", "error", "5e11"),
+    (0, "2", "valid", "1e12"), (0, "2", "error", "0")))
+_mc = server.parse_braiins_metrics(_ch + 'fan_rpm_feedback{idx="0"} 2700 1\nfan_rpm_feedback{idx="1"} 0 1\n')
+_off = server.parse_braiins_metrics(re.sub(r"\} \S+ 1", "} 0 1", _ch) + 'chip_hashrate{broken\nchip_hashrate{type="valid"} nonsense 1\n')
+check("Braiins metrics page: chip errors in all and per board, weak chips, fan speeds", _mc["chip_err"] == {
+    "pct": 18.33, "chips": 3, "weak": 1, "boards": [{"n": "1", "pct": 27.5, "chips": 2, "weak": 1}, {"n": "2", "pct": 0.0, "chips": 1, "weak": 0}]}
+      and _mc["fan_rpms"] == [2700, 0] and _off["chip_err"] is None and _off["fan_rpms"] is None and _m["chip_err"] is None, str((_mc, _off)))
 _real_text = server.http_text
 server.http_text = lambda url, timeout=3: (_ for _ in ()).throw(OSError("no metrics page"))
 _fail = server.braiins_metrics("10.9.9.30", now=1000.0)
@@ -1040,7 +1087,7 @@ _cached = server.braiins_metrics("10.9.9.30", now=1100.0)  # a failure is retrie
 _retried = server.braiins_metrics("10.9.9.30", now=1000.0 + server.BRAIINS_METRICS_RETRY_S + 1)
 server.http_text = _real_text
 check("Braiins metrics page: the PSU's measured watts and voltage, a missing page retried later",
-      _m == {"psu_w": 2115.0, "psu_v": 12.8545} and _m0["psu_w"] == 0.0 and not _fail["ok"] and not _cached["ok"]
+      _m == {"psu_w": 2115.0, "psu_v": 12.8545, "fan_rpms": None, "chip_err": None} and _m0["psu_w"] == 0.0 and not _fail["ok"] and not _cached["ok"]
       and _retried["ok"] and _retried["psu_w"] == 2000.0, str((_m, _m0, _fail, _retried)))
 
 # the tuning report's voltage floor: learned from an error jump after a voltage drop, or marked by hand

@@ -201,6 +201,37 @@ def run(signal):
         for kind in ("standard", "extended"):
             check(f"a block on a Stratum V2 {kind} channel", (w := v2_block(kind, f"size{kind}", spk, longest)) is None, w)
 
+        print("--- the same work is not sent twice on Stratum V2")
+        full_job()
+        save(coinbase_tag=None, en1_size=None, en2_size=None)
+        check("a job update every second", req("/api/settings", {"template_refresh_s": 1})[0] == 200)
+        full_job()
+        m = V1("updates")
+        v2 = {k: b.miner(k, f"same{k}", 0) for k in ("standard", "extended")}
+        got = lambda: {k: p.out().count("new job ") for k, p in v2.items()}  # noqa: E731
+        wait_for(lambda: len(b.api()["workers"]) == 3 and all(got().values()), 10)
+        n, before = len(m.c.notes), got()
+        updates = wait_for(lambda: m.c.wait_note("mining.notify", 1) and len(m.c.notes) >= n + 4, 15, 0)
+        check("4 updates with nothing new: the Stratum V1 miner gets them, no Stratum V2 miner does", updates and got() == before, (before, got()))
+        code, r = save(en1_size=3, en2_size=7)
+        check("another extranonce length: the Stratum V1 miner reconnects, no new job on Stratum V2",
+              code == 200 and m.c.closed_within(10) and got() == before and all(p.poll() is None for p in v2.values()), (code, before, got()))
+        b.cli("-rpcwallet=core-test", "sendtoaddress", addr, "0.01")
+        check("a new transaction reaches both kinds of channel", wait_for(lambda: all(got()[k] > before[k] for k in v2), 30), (before, got()))
+        for k, p in v2.items():
+            full_job()
+            h0 = height()
+            w = b.miner(k, f"held{k}", 2, 6)  # the second block comes seconds after the last job it was sent
+            w.wait()
+            check(f"blocks found on a job that was not sent again ({k})", len(w.hashes()) == 2 and wait_for(lambda: height() == h0 + 2, 10)
+                  and all(wrong(h, spk, "Solo45") is None for h in w.hashes()) and "SubmitSharesError" not in w.out(), w.out()[-400:])
+        before = got()
+        check("... and every new block's work went out", all(p.poll() is None and before[k] >= 5 for k, p in v2.items()), before)
+        for p in v2.values():
+            p.terminate()
+        req("/api/settings", {"template_refresh_s": None})
+        save(coinbase_tag=longest)
+
         print("--- version rolling mask")
         full_job()
         code, r = save(coinbase_tag=None, en1_size=None, en2_size=None, version_mask="0x00006000")

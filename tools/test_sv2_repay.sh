@@ -30,6 +30,8 @@ run() {  # $1 = label, $2 = sticky (0/1), $3 = which address block 2 must pay (o
   payout $NEW
   wait $M
   payout $ADDR
+  # the miner's share is accepted a moment before the node has the block
+  for i in $(seq 1 20); do [ $($B $N getblockcount) -ge $((H0 + 2)) ] && break; sleep 0.25; done
   local H1=$($B $N getblockcount)
   [ $((H1 - H0)) -eq 2 ] || { echo "FAIL $1: height $H0 -> $H1 (expected +2)"; pass=0; return; }
   [ "$(pays $((H0 + 1)) $(spk $ADDR))" = True ] || { echo "FAIL $1: block 1 doesn't pay the old address"; pass=0; }

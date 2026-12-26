@@ -271,6 +271,20 @@ impl Job {
         }
     }
 
+    /// Whether a Stratum V2 miner on this job would get exactly the same work with `o`: only the time and the Stratum V1
+    /// settings may differ. (The merkle branch stands for every transaction.)
+    pub fn same_work_v2(&self, o: &Job) -> bool {
+        self.prev == o.prev
+            && self.height == o.height
+            && self.version == o.version
+            && self.bits == o.bits
+            && self.value == o.value
+            && self.witness_commitment == o.witness_commitment
+            && self.branch == o.branch
+            && self.empty == o.empty
+            && self.wire.same_v2(&o.wire)
+    }
+
     /// Second coinbase half paying `spk` (cached per payout script, like pool.py).
     pub fn coinb2(&self, spk: &[u8]) -> Vec<u8> {
         if let Some(c) = self.coinb2_cache.lock().get(spk) {
@@ -451,6 +465,43 @@ mod tests {
         assert!(!default.same_v1(&narrow) && default.same_v2(&narrow));
         let fixed = w(json!({"version_mask": "0"})).unwrap();
         assert!(!default.same_v1(&fixed) && !default.same_v2(&fixed));
+    }
+
+    #[test]
+    fn same_work_for_stratum_v2() {
+        let tpl = json!({"height": 1000, "version": 0x20000000, "previousblockhash": "11".repeat(32), "bits": "1d00ffff",
+            "curtime": 1795970000u64, "mintime": 1795960000u64, "coinbasevalue": 312_500_000u64,
+            "transactions": [{"data": "00", "txid": "22".repeat(32), "hash": "22".repeat(32), "fee": 0}],
+            "default_witness_commitment": "6a24"});
+        let wire = |v: Value| Arc::new(Wire::from_settings(&v, "Solo45").unwrap());
+        let default = wire(json!({}));
+        let job = |t: &Value, w: &Arc<Wire>| Job::new("a", t, w, &mut TxCache::new()).unwrap();
+        let first = job(&tpl, &default);
+        let with = |k: &str, v: Value| {
+            let mut t = tpl.clone();
+            t[k] = v;
+            job(&t, &default)
+        };
+        // a later time or other Stratum V1 sizes: the same work
+        assert!(first.same_work_v2(&with("curtime", json!(1795970021u64))));
+        assert!(first.same_work_v2(&first.rewired("b", &wire(json!({"en1_size": 3, "en2_size": 7})))));
+        // anything that is in the block: other work
+        assert!(!first.same_work_v2(&first.rewired("b", &wire(json!({"coinbase_tag": "other"})))));
+        for (k, v) in [
+            ("height", json!(1001)),
+            ("version", json!(0x20000002)),
+            ("previousblockhash", json!("33".repeat(32))),
+            ("bits", json!("1c00ffff")),
+            ("coinbasevalue", json!(312_500_001u64)),
+            ("default_witness_commitment", json!("6a25")),
+            (
+                "transactions",
+                json!([{"data": "00", "txid": "44".repeat(32), "hash": "44".repeat(32), "fee": 0}]),
+            ),
+            ("transactions", json!([])),
+        ] {
+            assert!(!first.same_work_v2(&with(k, v)), "{}", k);
+        }
     }
 
     /// Every extranonce size with the shortest and longest message, now and at far-off heights: the coinbase reads back

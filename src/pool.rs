@@ -1588,7 +1588,7 @@ impl Pool {
         }
         let _tpl = self.tpl.lock().await; // no other new work at the same moment
         *self.wire.write() = new.clone();
-        {
+        if !old.same_v2(&new) {
             let mut c = self.sv2_check.lock(); // the Stratum V2 blocks look different now: the node checks them at once
             c.passed.clear();
             c.last = 0.0;

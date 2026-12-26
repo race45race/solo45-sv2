@@ -123,9 +123,10 @@ tr.mdetail td { background: var(--panel-2); white-space: normal; padding: 12px 1
 .lv-key span { display: inline-flex; align-items: center; gap: 6px; }
 .lv-key i { border-radius: 50%; display: inline-block; }
 .tslot { margin-top: 14px; }
-.tchart { max-width: 900px; min-height: 60px; }
+.tchart { max-width: 900px; min-height: 60px; contain: inline-size; }
 .tchart svg { display: block; } .tchart svg text { fill: var(--muted); font-size: 11px; }
-.tc-head { display: flex; align-items: center; gap: 6px; } .tc-head .grow { flex: 1; }
+.tc-head .btn { white-space: nowrap; }
+  .tc-head { display: flex; align-items: center; gap: 6px; } .tc-head .grow { flex: 1; }
 .tc-head .btn[aria-pressed="true"] { border-color: var(--solo45); color: var(--text); }
 .tc-read { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12.5px; margin: 6px 0; }
 .tc-plots { touch-action: pan-y; cursor: crosshair; } .tc-cap { font-size: 11px; color: var(--muted); margin: 4px 0 0; }
@@ -684,7 +685,7 @@ body.privacy .sensitive { filter: blur(6px); }
       <label><input type="checkbox" data-nt="block"> Block found 🎉</label>
       <label><input type="checkbox" data-nt="best"> New best share ever</label>
       <label><input type="checkbox" data-nt="offline"> A miner stops answering, or switches to its backup pool</label>
-      <label><input type="checkbox" data-nt="hot"> A miner runs hot</label>
+      <label><input type="checkbox" data-nt="hot"> A miner runs hot, or its fan stops turning</label>
       <label><input type="checkbox" data-nt="crash"> A Bitaxe crashes, or can't start <span class="muted">for Bitaxes with our firmware, solo45-tune23 or newer</span></label>
       <label><input type="checkbox" data-nt="node"> Node or Solo45 trouble <span class="muted">node behind or not answering, Solo45 down, a failed block check</span></label>
       <label><input type="checkbox" data-nt="weekly"> Weekly report <span class="muted">Sunday morning: each miner's average hashrate, time online, rejects, power cost and best share of the week. The <a href="week" style="color:var(--solo45)">full report</a> is always open here</span></label>
@@ -1200,11 +1201,11 @@ function drawTemps(name) {
   b.w = W;
   if (!b.rows) { b.el.innerHTML = `<span class="faint">Reading its temperatures…</span>`; return; }
   const t1 = Date.now() / 1000, t0 = t1 - tempDays * 86400, rows = b.rows.filter(r => r[0] >= t0);
-  const has = (r, k) => r[3] && r[k] != null && (k === 4 || r[k] > 0);  // it answered, and this reading is there
-  const SER = [["Chip", 1, "var(--tc-chip)", "°"], ["VR", 2, "var(--tc-vr)", "°"], ["Fan", 4, "var(--muted)", "%"]]
+  const has = (r, k) => r[3] && r[k] != null && (k >= 4 || r[k] > 0);  // it answered, and this reading is there
+  const SER = [["Chip", 1, "var(--tc-chip)", "°"], ["VR", 2, "var(--tc-vr)", "°"], ["Fan", 4, "var(--muted)", "%"], ["Chip errors", 5, "var(--bad)", "%"]]
     .map(([label, k, c, u]) => ({label, k, c, u, vals: rows.filter(r => has(r, k)).map(r => r[k])})).filter(s => s.vals.length);
   const btn = (d, text) => `<button class="btn small" type="button" data-days="${d}" aria-pressed="${tempDays === d}">${text}</button>`;
-  const head = `<div class="tc-head"><b>Temperature and fan</b><span class="grow"></span>${btn(1, "24 hours")}${btn(7, "7 days")}</div>`;
+  const head = `<div class="tc-head"><b>${SER.some(s => s.k === 5) ? "Temperature, fan and chip errors" : "Temperature and fan"}</b><span class="grow"></span>${btn(1, "24 hours")}${btn(7, "7 days")}</div>`;
   const wire = () => b.el.querySelectorAll("button[data-days]").forEach(k => { k.onclick = () => {
     tempDays = +k.dataset.days;
     for (const n of openMiners) if (tempBoxes[n]) drawTemps(n);
@@ -1227,7 +1228,7 @@ function drawTemps(name) {
     }
     return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">${out}<line class="tc-x" y1="0" y2="${H}" stroke="var(--muted)" visibility="hidden"/></svg>`;
   }
-  const temps = SER.filter(s => s.k !== 4), fan = SER.filter(s => s.k === 4), all = temps.flatMap(s => s.vals);
+  const temps = SER.filter(s => s.k < 4), fan = SER.filter(s => s.k === 4), errs = SER.filter(s => s.k === 5), all = temps.flatMap(s => s.vals);
   let html = "";
   if (all.length) {
     const min = Math.min(...all), max = Math.max(...all), span = max - min, st = span > 56 ? 20 : span > 20 ? 10 : 5;
@@ -1235,14 +1236,18 @@ function drawTemps(name) {
     html += plot(temps, 130, lo, hi, "°", Array.from({length: Math.round((hi - lo) / st) + 1}, (_, i) => lo + i * st));
   }
   if (fan.length) html += `<div class="tc-cap">Fan speed</div>` + plot(fan, 62, 0, 100, "%", [0, 50, 100]);
+  if (errs.length) {
+    const top = [1, 2, 4, 6, 10, 20, 50, 100].find(v => v >= Math.max(...errs[0].vals)) || 100;
+    html += `<div class="tc-cap">Chip errors</div>` + plot(errs, 72, 0, top, "%", [0, top / 2, top]);
+  }
   // time labels: every few hours for a day, every day or two for a week
   const day = tempDays === 1, stepH = day ? (W > 520 ? 4 : 8) : (W > 520 ? 24 : 48), marks = [], d = new Date(t0 * 1000);
   d.setHours(day ? Math.ceil((d.getHours() + 1) / stepH) * stepH : 24, 0, 0, 0);
   for (; d / 1000 < t1; d.setHours(d.getHours() + stepH)) if (x(d / 1000) < W - 24 && x(d / 1000) > L + 10) marks.push(new Date(d));
   html += `<svg width="${W}" height="16" viewBox="0 0 ${W} 16" aria-hidden="true">` + marks.map(m => `<text x="${x(m / 1000)}" y="12" text-anchor="middle">${day ? m.toLocaleTimeString([], {hour: "numeric"}) : m.toLocaleDateString([], {weekday: "short", day: "numeric"})}</text>`).join("") + `</svg>`;
-  const num = v => Math.round(v), avg = v => v.reduce((a, c) => a + c, 0) / v.length;
+  const num = (v, s) => s && s.k === 5 ? v.toFixed(v < 1 ? 2 : 1) : Math.round(v), avg = v => v.reduce((a, c) => a + c, 0) / v.length;
   const table = `<table class="tc-table"><thead><tr><th class="first"></th><th class="r">Lowest</th><th class="r">Average</th><th class="r">Highest</th></tr></thead><tbody>`
-    + SER.map(s => `<tr><td class="first"><i class="tc-key" style="background:${s.c}"></i>${s.label}</td>${[Math.min(...s.vals), avg(s.vals), Math.max(...s.vals)].map(v => `<td class="r num">${num(v)}${s.u}</td>`).join("")}</tr>`).join("") + `</tbody></table>`;
+    + SER.map(s => `<tr><td class="first"><i class="tc-key" style="background:${s.c}"></i>${s.label}</td>${[Math.min(...s.vals), avg(s.vals), Math.max(...s.vals)].map(v => `<td class="r num">${num(v, s)}${s.u}</td>`).join("")}</tr>`).join("") + `</tbody></table>`;
   b.el.innerHTML = head + `<div class="tc-read num"></div><div class="tc-plots">${html}</div>${table}`;
   wire();
   const read = b.el.querySelector(".tc-read"), plots = b.el.querySelector(".tc-plots");
@@ -1250,7 +1255,7 @@ function drawTemps(name) {
     const r = b.pick == null ? rows[rows.length - 1] : rows.reduce((a, c) => Math.abs(c[0] - b.pick) < Math.abs(a[0] - b.pick) ? c : a);
     plots.querySelectorAll(".tc-x").forEach(l => { l.setAttribute("visibility", b.pick == null ? "hidden" : "visible"); l.setAttribute("x1", x(r[0])); l.setAttribute("x2", x(r[0])); });
     const when = new Date(r[0] * 1000).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"});
-    read.innerHTML = `<span class="muted">${b.pick == null ? "Latest, " : ""}${when}</span> ` + (r[3] ? SER.map(s => `<span><i class="tc-key" style="background:${s.c}"></i>${s.label} <b>${has(r, s.k) ? num(r[s.k]) + s.u : "—"}</b></span>`).join(" ") : `<span class="hot">not answering</span>`);
+    read.innerHTML = `<span class="muted">${b.pick == null ? "Latest, " : ""}${when}</span> ` + (r[3] ? SER.map(s => `<span><i class="tc-key" style="background:${s.c}"></i>${s.label} <b>${has(r, s.k) ? num(r[s.k], s) + s.u : "—"}</b></span>`).join(" ") : `<span class="hot">not answering</span>`);
   }
   plots.onpointermove = plots.onpointerdown = e => { b.pick = t0 + (e.clientX - plots.getBoundingClientRect().left - L) / (W - L - R) * (t1 - t0); show(); };
   plots.onpointerleave = e => {  // the table's refresh takes the chart out and puts it back: the pointer is still on it then
@@ -1272,6 +1277,16 @@ function crashCells(m, d) {
     + (c.start_ok === false ? d("Last start", `<span class="hot">failed: ${esc(c.start_step || "hardware")} ${esc(c.start_error || "")}</span>`)
       : c.start_failed ? d("Last start", `OK after ${c.start_failed} failed ${c.start_failed > 1 ? "tries" : "try"}`) : "")
     + (c.screen_off ? d("Screen", "not answering, mines without it") : "");
+}
+
+// a Braiins OS miner's chip errors: the share of its chips' work that is wrong (the miner throws that work away itself)
+const errPct = v => v == null ? "—" : v.toFixed(v < 1 ? 2 : 1) + "%";
+function chipErrCells(m, d) {
+  const e = m.chip_err;
+  if (!e) return "";
+  const perBoard = f => e.boards.map(b => `<span style="white-space:nowrap">board ${esc(b.n)}: ${f(b)}</span>`).join(" · ");
+  return d("Chip errors", `${errPct(e.pct)}<div class="msub">${perBoard(b => errPct(b.pct))}</div>`)
+    + d("Weak chips", `<span title="Chips with more than 10% of their work wrong. After a restart it takes about an hour until all of them show.">${e.weak} of ${e.chips}</span>${e.weak ? `<div class="msub">${perBoard(b => b.weak)}</div>` : ""}`);
 }
 
 let minersHtml = "";
@@ -1306,7 +1321,7 @@ function renderMiners(s) {
       const powerTitle = m.power_source === "psu" ? `Measured by the power supply${m.power_estimate ? ` (Braiins estimates ${Math.round(m.power_estimate)} W)` : ""}${m.psu_v ? `, ${m.psu_v.toFixed(2)} V` : ""}`
         : m.power_source === "estimate" ? "Braiins OS estimate (this power supply doesn't report its watts)" : "";
       rows.push(`<tr class="mrow${open ? " open" : ""}" data-miner="${esc(m.name)}" tabindex="0" aria-expanded="${open}" style="${off ? "opacity:.55" : ""}">
-        <td class="first"><div class="mname"><span class="caret">▶</span> ${esc(m.name)}</div><div class="msub">${esc(m.model)}${m.on_fallback ? ' · <span class="hot">on its backup pool</span>' : ""}${m.other_coin ? ` · <span class="muted" title="Its shares there aren't Bitcoin shares, so they don't count toward best shares here">mining ${esc(m.other_coin)}</span>` : ""}</div></td>
+        <td class="first"><div class="mname"><span class="caret">▶</span> ${esc(m.name)}</div><div class="msub">${esc(m.model)}${m.chip_err && !off ? ` · <span title="The share of its chips' work that is wrong">${errPct(m.chip_err.pct)} chip errors</span>` : ""}${m.on_fallback ? ' · <span class="hot">on its backup pool</span>' : ""}${m.other_coin ? ` · <span class="muted" title="Its shares there aren't Bitcoin shares, so they don't count toward best shares here">mining ${esc(m.other_coin)}</span>` : ""}</div></td>
         <td><span class="pill ${m.resting ? "resting" : m.status}">${esc(m.status_text)}</span></td>
         <td class="r num">${off ? "—" : fmtTH(m.ths)}${pct != null && !off ? `<div class="hbar" title="${pct.toFixed(0)}% of expected"><span style="width:${pct}%;background:${pct < 80 ? "var(--warn)" : "var(--ok)"}"></span></div>` : ""}</td>
         <td class="r num">${off ? "—" : temp}${sparkline(m.temp_trend)}</td>
@@ -1318,13 +1333,14 @@ function renderMiners(s) {
         ${d("Pool", esc(m.pool) + (m.on_fallback ? ' <span class="hot">(backup)</span>' : ""))}
         ${d("Efficiency", off ? "—" : jth + " J/TH")}
         ${d("Cost a day", m.cost_day ? esc(cur()) + m.cost_day.toFixed(2) : "—")}
-        ${d("Fan", m.fan != null ? Math.round(m.fan) + "%" : "—")}
+        ${d("Fan", (m.fan != null ? Math.round(m.fan) + "%" : "—") + (m.fan_stopped ? ' <span class="hot">not turning</span>' : "") + ((m.fan_rpms || []).some(v => v > 0) ? `<div class="msub">${m.fan_rpms.filter(v => v > 0).map(v => Math.round(v).toLocaleString()).join(" / ")} rpm</div>` : ""))}
         ${d("Chip / VR", m.temp != null ? Math.round(m.temp) + "°" + (m.temp2 ? " / " + Math.round(m.temp2) + "°" : "") : "—")}
         ${m.frequency != null ? d("MHz / mV", m.frequency + (m.core_mv != null ? " / " + m.core_mv : "")) : ""}
         ${d("Best share", best)}
         ${d("Shares", (m.accepted != null ? Number(m.accepted).toLocaleString() : "—") + rej)}
         ${d("Mining block", blk)}
         ${d("Uptime", m.uptime != null ? fmtDur(m.uptime) : "—")}
+        ${off ? "" : chipErrCells(m, d)}
         ${crashCells(m, d)}
         ${m.uptime_24h != null ? d("Online, 24 h", (m.uptime_24h * 100).toFixed(m.uptime_24h >= 0.999 ? 0 : 1) + "%") : ""}
         ${seen != null && !off ? d("Pool sees", Math.round(seen * 100) + "% of its work") : ""}

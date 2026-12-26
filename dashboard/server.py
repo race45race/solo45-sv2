@@ -47,6 +47,7 @@ BEST_HISTORY_PATH = os.path.join(DATA, "best_history.json")
 WORK_PATH = os.path.join(DATA, "work.json")
 KNOWN_PATH = os.path.join(DATA, "known_miners.json")
 TEMPS_PATH = os.path.join(DATA, "temps.json")
+FANS_PATH = os.path.join(DATA, "fans.json")  # which fans of each miner were seen turning, so one that stops is noticed
 CRASH_PATH = os.path.join(DATA, "crashes.json")  # the crash count of each Bitaxe seen so far, so only new ones alert
 VOLT_PATH = os.path.join(DATA, "volt_floors.json")  # each Bitaxe's known lowest safe core voltage
 TUNING_PATH = os.path.join(DATA, "tuning_history.json")  # each Bitaxe's speed/voltage changes, before and after
@@ -135,7 +136,8 @@ S = {
     "best_history": [],  # one entry per finished day: {"date", "best", "name", "typical", "miners"}
     "ever": {},          # name -> the highest best share seen for that miner, ever
     "work": {},          # {"month", "hashes", "since", "prev"}: fleet hashes this month
-    "temps": {},         # name -> [[t, chip, vr, online, fan], ...]: every 5 minutes for 24 h, then every 30 for a week
+    "temps": {},         # name -> [[t, chip, vr, online, fan, chip error %], ...]: every 5 minutes for 24 h, then every 30 for a week
+    "fans": {},          # name -> {"seen": [fan numbers seen turning], "since": when one stopped, or None}
     "crashes": {},       # name -> {"total", "new", "at"}: a Bitaxe's crash count, and those since this dashboard first saw it
     "node": {},          # node, network, difficulty-adjustment and halving stats
     "notify_log": [],    # the last phone alerts sent, newest first: {"t", "title"}
@@ -179,6 +181,12 @@ def load_json(path, default):
             return json.load(f)
     except (OSError, ValueError):
         return default
+
+
+def load_dict(path):
+    """load_json for a file that must hold an object (one edited by hand may not)."""
+    d = load_json(path, {})
+    return d if isinstance(d, dict) else {}
 
 
 def save_json(path, data):
@@ -624,6 +632,7 @@ def poll_bitaxe(ip):
         "temp2": i.get("vrTemp"),
         "power": i.get("power"),
         "fan": i.get("fanspeed"),
+        "fan_rpms": fan_rpms(i.get("fanrpm"), i.get("fan2rpm", i.get("fanrpm2"))),  # a Hex's or NerdQAxe's second fan
         "best": as_num(i.get("bestDiff")),
         "best_session": as_num(i.get("bestSessionDiff")),
         "accepted": i.get("sharesAccepted"),
@@ -738,16 +747,94 @@ BRAIINS_METRICS_RETRY_S = 600  # a miner without one (older Braiins OS) is asked
 braiins_metrics_cache = {}  # ip -> {"at", "ok", "psu_w", "psu_v"}
 
 
+CHIP_METRIC = re.compile(r'chip_hashrate\{([^}]*)\} (\S+)')
+WEAK_CHIP = 0.10  # a chip counts as weak when more than this share of its work is wrong
+
+
+def metric_num(text):
+    """A value on a Prometheus page, which may be written as 9.5e11 (as_num would read 9.5), or None."""
+    try:
+        v = float(text)
+    except ValueError:
+        return None
+    return v if math.isfinite(v) else None
+
+
 def parse_braiins_metrics(text):
-    """The PSU's own readings from Braiins OS's Prometheus page (port 8081): measured watts (0 when the PSU
-    doesn't report them) and the measured output voltage."""
-    out = {"psu_w": None, "psu_v": None}
+    """From Braiins OS's Prometheus page (port 8081): the PSU's own measured watts (0 when it doesn't report them) and
+    output voltage, the speed of each fan, and how much of the chips' work is wrong, in all and per hashboard."""
+    out = {"psu_w": None, "psu_v": None, "fan_rpms": None, "chip_err": None}
+    chips, fans = {}, {}
     for line in text.splitlines():
+        if line.startswith("chip_hashrate{"):
+            hit = CHIP_METRIC.match(line)
+            lab = dict(re.findall(r'(\w+)="([^"]*)"', hit.group(1))) if hit else {}
+            v = metric_num(hit.group(2)) if hit else None
+            if v is not None and lab.get("type") in ("valid", "error"):
+                chips.setdefault((lab.get("hashboard", "?"), lab.get("chip_addr", "?")), [0.0, 0.0])[lab["type"] == "error"] += v
+            continue
+        if line.startswith("fan_rpm_feedback{"):
+            fans[line.split("}", 1)[0]] = metric_num(line.split("}", 1)[1].split()[0])
+            continue
         if line.startswith('miner_power{') and 'type="psu"' in line:
             out["psu_w"] = float(line.split("}", 1)[1].split()[0])
         elif line.startswith('shared_psu_voltage{') and 'type="feedback"' in line:
             out["psu_v"] = float(line.split("}", 1)[1].split()[0])
+    out["fan_rpms"] = fan_rpms(*(fans[k] for k in sorted(fans)))
+    out["chip_err"] = chip_error_share(chips)
     return out
+
+
+def chip_error_share(chips):
+    """{(hashboard, chip): [valid, wrong hashrate]} -> the share of wrong work in %, in all and per board, and how many
+    chips are weak; None while the miner has no work done yet."""
+    boards = {}
+    for (board, _), (good, bad) in chips.items():
+        b = boards.setdefault(board, [0.0, 0.0, 0, 0])
+        b[0] += good
+        b[1] += bad
+        b[2] += 1
+        b[3] += bad > WEAK_CHIP * (good + bad)
+    good, bad = sum(b[0] for b in boards.values()), sum(b[1] for b in boards.values())
+    if good + bad <= 0:
+        return None
+    return {"pct": round(100 * bad / (good + bad), 2), "chips": len(chips), "weak": sum(b[3] for b in boards.values()),
+            "boards": [{"n": n, "pct": round(100 * b[1] / (b[0] + b[1]), 2) if b[0] + b[1] > 0 else None, "chips": b[2],
+                        "weak": b[3]} for n, b in sorted(boards.items())]}
+
+
+def fan_rpms(*speeds):
+    """The speed of each fan as a list (0 = not turning, or nothing plugged in there), None when none is reported."""
+    ok = [v if isinstance(v, (int, float)) and not isinstance(v, bool) else None for v in speeds]
+    return [v or 0 for v in ok] if any(v is not None for v in ok) else None
+
+
+FAN_ON_PCT = 25  # slower than this some fans stand still, and that's fine; without one the chip soon asks for more
+FAN_STOPPED_S = 300
+
+
+def track_fans(result, t):
+    """Notice a fan that stands still although it is told to turn (lock held). Only one that was seen turning before
+    counts: a Bitaxe Hex reports two fans and may have one, and some fans don't tell their speed at all."""
+    result["fan_stopped"] = None
+    rpms = result.get("fan_rpms")
+    if not rpms:
+        return
+    rec = S["fans"].setdefault(result["name"], {"seen": [], "since": None})
+    rec["seen"] = sorted(set(rec["seen"]) | {i for i, v in enumerate(rpms) if v > 0})
+    still = [i for i in rec["seen"] if i < len(rpms) and not rpms[i]]
+    told = (result.get("fan") or 0) >= FAN_ON_PCT and (result.get("kind") != "braiins" or (result.get("ths") or 0) > 0)
+    if not still or not told:
+        rec["since"] = None
+        return
+    rec["since"] = rec["since"] or t
+    if t - rec["since"] >= FAN_STOPPED_S:
+        result["fan_stopped"] = {"fans": len(rec["seen"]), "still": len(still), "since": rec["since"]}
+
+
+def fan_stopped_text(f):
+    return "Fan isn't turning" if f["fans"] == 1 else "%d of its %d fans %s turning" % (
+        f["still"], f["fans"], "isn't" if f["still"] == 1 else "aren't")
 
 
 def http_text(url, timeout=3):
@@ -766,7 +853,7 @@ def braiins_metrics(ip, now=None):
     try:
         c = dict(parse_braiins_metrics(http_text("http://%s:8081/metrics" % ip, timeout=2)), at=now, ok=True)
     except Exception:
-        c = {"at": now, "ok": False, "psu_w": None, "psu_v": None}
+        c = {"at": now, "ok": False, "psu_w": None, "psu_v": None, "fan_rpms": None, "chip_err": None}
     braiins_metrics_cache[ip] = c
     return c
 
@@ -824,6 +911,8 @@ def poll_braiins(ip):
         "psu_v": met.get("psu_v"),
         "power_limit": live_power_limit(tuner),
         "fan": sum(fan_pcts) / len(fan_pcts) if fan_pcts else None,
+        "fan_rpms": met.get("fan_rpms"),
+        "chip_err": met.get("chip_err"),
         "best": as_num(summ.get("Best Share")),
         "best_session": None,
         "accepted": summ.get("Accepted"),
@@ -1272,11 +1361,6 @@ def parse_metrics(text):
     return out
 
 
-def http_text(url, timeout=3):
-    with urllib.request.urlopen(url, timeout=timeout) as r:
-        return r.read(262144).decode("utf-8", "replace")
-
-
 def poll_forge(ip):
     """Braiins Forge Axe (4 x BM1370, wired): its open metrics page, read-only, no login. The page has no worker
     name and no pool address, so those come from this pool's own list of connected miners."""
@@ -1330,6 +1414,7 @@ def poll_forge(ip):
         "power": watts,
         "fan": one("fan_speed_control"),
         "fan_rpm": max(vals("fan_rpm"), default=None),
+        "fan_rpms": fan_rpms(*vals("fan_rpm")),
         "best": (w or {}).get("best_ever"),
         "best_session": None,
         "accepted": int(sum(sent.values())),
@@ -1778,6 +1863,7 @@ def record(ip, result, err):
             result["other_coin"] = other_coin(result)
             track_daily_best(ip, result, t)
             note_crashes(result, t)
+            track_fans(result, t)
             track_error_rate(ip, result, t)
             track_domains(ip, result, t)
             track_rejects(ip, result, t)
@@ -1931,6 +2017,8 @@ def miner_status(m, tip):
                           (m["kind"] == "avalon" and (m["temp"] >= (m.get("temp_target") or 90) + 5 or
                                                       (m.get("temp_max") or 0) >= 105))):
         return "warn", "Running hot"
+    if m.get("fan_stopped"):
+        return "warn", fan_stopped_text(m["fan_stopped"])
     if (m.get("rej_rate") or 0) > REJ_WARN:
         return "warn", "%.1f%% of shares rejected (last %d min)" % (100 * m["rej_rate"], (m.get("rej_window_s") or 3600) // 60)
     exp = m.get("expected_ths")
@@ -2341,7 +2429,7 @@ def save_known_miners():
 def save_all():
     """What the loops save every 30 s to 5 min, saved at once (on the way out, so an update loses nothing)."""
     with lock:
-        for path, key in ((HISTORY_PATH, "history"), (TEMPS_PATH, "temps"), (CRASH_PATH, "crashes"), (DAILY_PATH, "daily"), (WORK_PATH, "work"),
+        for path, key in ((HISTORY_PATH, "history"), (TEMPS_PATH, "temps"), (CRASH_PATH, "crashes"), (FANS_PATH, "fans"), (DAILY_PATH, "daily"), (WORK_PATH, "work"),
                           (EVER_PATH, "ever")):
             try:
                 save_json(path, S[key])
@@ -2423,6 +2511,7 @@ def manage_miner(data, probe=None):
             changes = before - len(tuning_history)
             floors = len(volt_floors.pop(name, None) or {})
             S["crashes"].pop(name, None)
+            S["fans"].pop(name, None)
             th, vf = list(tuning_history), json.loads(json.dumps(volt_floors))
         save_json(TUNING_PATH, th)
         save_json(VOLT_PATH, vf)
@@ -2536,22 +2625,25 @@ def thin_temps(rows, now):
 
 
 def temps_view(name, now=None):
-    """One miner's week of [time, chip, VR, answered, fan], for its chart. Samples from before 0.1.9 have no fan speed."""
+    """One miner's week of [time, chip, VR, answered, fan, chip error %], for its chart. Older samples
+    have no fan speed (before 0.1.9) or chip errors (before 0.1.10; only Braiins OS miners have them)."""
     now = time.time() if now is None else now
     with lock:
-        rows = [list(r[:5]) + [None] * (5 - len(r)) for r in S["temps"].get(name, []) if r[0] >= now - TEMPS_KEPT_S]
+        rows = [list(r[:6]) + [None] * (6 - len(r)) for r in S["temps"].get(name, []) if r[0] >= now - TEMPS_KEPT_S]
     return {"name": name, "now": now, "rows": rows}
 
 
 def sample_temps(now):
-    """Every 5 minutes: each miner's chip and VR temperature, whether it answered, and its fan speed (lock held)."""
+    """Every 5 minutes: each miner's chip and VR temperature, whether it answered, its fan speed and
+    a Braiins OS miner's chip errors (lock held)."""
     for m in S["miners"].values():
         if "name" not in m:
             continue
         rows = S["temps"].setdefault(m["name"], [])
         fan = m.get("fan")
         rows.append([int(now), m.get("temp"), m.get("temp2"), 1 if m.get("ok") else 0,
-                     round(fan) if isinstance(fan, (int, float)) and not isinstance(fan, bool) else None])
+                     round(fan) if isinstance(fan, (int, float)) and not isinstance(fan, bool) else None]
+                    + ([m["chip_err"]["pct"]] if m.get("ok") and m.get("chip_err") else []))
     for name in list(S["temps"]):
         S["temps"][name] = thin_temps(S["temps"][name], now)
         if not S["temps"][name]:
@@ -2771,8 +2863,10 @@ def history_loop():
                 hist = list(S["history"])
                 temps = json.loads(json.dumps(S["temps"]))
                 crashes = json.loads(json.dumps(S["crashes"]))
+                fans = json.loads(json.dumps(S["fans"]))
             try:
                 save_json(CRASH_PATH, crashes)
+                save_json(FANS_PATH, fans)
                 save_json(HISTORY_PATH, hist)
                 save_json(TEMPS_PATH, temps)
             except OSError:
@@ -2867,6 +2961,11 @@ def notify_conditions(snap):
             out["hot:" + name] = ("hot", "%s is running hot" % name,
                                   "%s: chip at %s C, fan %s%%." % (name, round(m.get("temp") or 0), round(m.get("fan") or 0)),
                                   "%s has cooled down" % name)
+        if m.get("fan_stopped") and m["status"] != "offline":
+            out["fan:" + name] = ("hot", "%s: %s" % (name, fan_stopped_text(m["fan_stopped"])),
+                                  "It is told to run at %s%%. Look whether the fan is stuck or unplugged; chip at %s C."
+                                  % (round(m.get("fan") or 0), round(m.get("temp") or 0)),
+                                  "%s: its fan is turning again" % name)
         if (m.get("crash") or {}).get("start_ok") is False and m["status"] != "offline":
             c = m["crash"]
             out["start:" + name] = ("crash", "%s can't start mining" % name,
@@ -3572,10 +3671,12 @@ def main():
     _weeks = load_json(WEEKS_PATH, [])
     S["weeks"] = [w for w in _weeks if isinstance(w, dict) and isinstance(w.get("miners"), list)
                   and isinstance(w.get("fleet"), dict)][-WEEKS_KEPT:] if isinstance(_weeks, list) else []
-    S["temps"] = load_json(TEMPS_PATH, {})
-    S["crashes"] = {n: c for n, c in load_json(CRASH_PATH, {}).items()
+    S["temps"] = load_dict(TEMPS_PATH)
+    S["fans"] = {n: {"seen": [i for i in f["seen"] if isinstance(i, int)], "since": None}
+                 for n, f in load_dict(FANS_PATH).items() if isinstance(f, dict) and isinstance(f.get("seen"), list)}
+    S["crashes"] = {n: c for n, c in load_dict(CRASH_PATH).items()
                     if isinstance(c, dict) and isinstance(c.get("total"), int) and isinstance(c.get("new"), int)}
-    for ip, last_ok in load_json(KNOWN_PATH, {}).items():
+    for ip, last_ok in load_dict(KNOWN_PATH).items():
         if isinstance(last_ok, (int, float)) and time.time() - last_ok < STALE_MINER_S:
             S["miners"].setdefault(ip, {"ip": ip, "fails": 0, "first_seen": time.time(), "last_ok": last_ok})
     if "since" not in S["daily"]:

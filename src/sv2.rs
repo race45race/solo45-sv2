@@ -459,6 +459,9 @@ const REQUIRES_FIXED_VERSION: u32 = 0b1;
 const IDLE_S: u64 = 900;
 /// A connection that opens no mining channel within this long is closed (V1 gives an unauthorized miner 2 minutes).
 const NO_CHANNEL_S: u64 = 120;
+/// A job with the same work as the one a channel has is not sent for this long; then it is, so a miner that wants to
+/// hear of a job now and then never waits longer (the refresh interval is at most 120 s).
+const SAME_JOB_S: u64 = 300;
 
 impl Conn {
     async fn send(&mut self, m: AnyMessageOwned) -> Result<()> {
@@ -925,6 +928,18 @@ impl Conn {
         if let Some(last) = c.last_job.as_ref().filter(|_| !flush && !repay) {
             // a channel opened while a job was on its way to everyone already has that one, or the one after it
             if last.id == job.id || (self.pool.is_current(last) && !self.pool.is_current(job)) {
+                return Ok(());
+            }
+            // the same work again (the node's template did not change, or only a Stratum V1 setting did): a miner given
+            // it as a new job starts over and sends shares it already sent, so it stays on the job it has
+            if !new_block && last.same_work_v2(job) && last.created.elapsed().as_secs() < SAME_JOB_S {
+                // the node still gets its regular look at the work this channel is on
+                let on_it = c.sent.values().find(|s| s.job.id == last.id);
+                if let Some(s) = on_it {
+                    let sample = [&s.cb1[..], &vec![0u8; s.rolled], &s.cb2].concat();
+                    let (last, spk, extended) = (last.clone(), c.spk.clone(), matches!(c.ch, Ch::Ext(_)));
+                    self.pool.check_sv2_job(&last, sample, spk, extended);
+                }
                 return Ok(());
             }
         }
@@ -1438,6 +1453,7 @@ pub async fn test_miner(addr: &str, pubkey: &str, user: &str, shares: u32, pause
                     );
                 }
                 AnyMessageOwned::Mining(MiningOwned::NewExtendedMiningJob(m)) => {
+                    println!("new job {}", m.job_id);
                     // one extranonce per job (all 0x2a): on regtest the nonce alone is enough
                     let mut cb = m.coinbase_tx_prefix.as_bytes().to_vec();
                     cb.extend(&prefix);
@@ -1457,6 +1473,7 @@ pub async fn test_miner(addr: &str, pubkey: &str, user: &str, shares: u32, pause
                 }
                 AnyMessageOwned::Mining(MiningOwned::SetTarget(m)) => target = m.target.to_array(),
                 AnyMessageOwned::Mining(MiningOwned::NewMiningJob(m)) => {
+                    println!("new job {}", m.job_id);
                     jobs.insert(m.job_id, (m.version, m.merkle_root.to_array()));
                     // SOLO45_TEST_STICKY=1: keep mining the job it has (tests: a late share on an older job of the same block)
                     if m.ntime_start.clone().into_inner().is_some() && !((sticky || old_block) && job.is_some()) {
