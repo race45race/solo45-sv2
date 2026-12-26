@@ -147,6 +147,31 @@ try:
 except ValueError:
     _r = True
 check("... another program's metrics page isn't taken for a Forge", _r)
+# v0.1.12: a restarting Braiins OS miner, whose metrics page answers before its API (from a real reading, shortened)
+BOS_PAGE = """application_version_details{toolchain="unknown",version_full="bosminer-plus-tuner 0.9.0-15edd583"} 1 1798312989631
+chips_expected 77 1798312989631
+chips_discovered 77 1798312989631
+miner_state 5 1798312989631
+fan_speed_control 25 1798312989631
+chip_temperature_celsius{hashboard="1",id="0x48",location="Inlet",source="approximated(pcb_sensor)"} 43.5 1798312989631
+psu_temperature_celsius{id="0"} 31.4 1798312989631
+"""
+_keep = (server.http_text, server.http_json, server.cgminer)
+server.http_text = lambda url, timeout=3: BOS_PAGE if url == "http://10.9.9.7:8081/metrics" else (_ for _ in ()).throw(ConnectionRefusedError())
+server.http_json = server.cgminer = _no_cgminer
+_fr = {}
+for _k in ("braiins", None):
+    server.kind_cache.pop("10.9.9.7", None)
+    if _k:
+        server.kind_cache["10.9.9.7"] = _k
+    try:
+        _fr[_k] = server.poll_one("10.9.9.7")
+    except Exception as e:
+        _fr[_k] = (type(e).__name__, server.kind_cache.get("10.9.9.7"))
+server.http_text, server.http_json, server.cgminer = _keep
+server.kind_cache.pop("10.9.9.7", None)
+check("a restarting Braiins OS miner's metrics page isn't taken for a Forge, and it stays a Braiins miner",
+      _fr == {"braiins": ("ValueError", "braiins"), None: ("ValueError", None)}, str(_fr))
 if _workers is None:
     server.S["solo45"].pop("workers", None)
 else:
@@ -209,11 +234,19 @@ _mw_off = server.poll_mara("10.9.9.10")
 _asked_off = list(_asked)
 _mara_web["brief"] = {"power_consumption_estimated": 0, "power_source": "PSU"}
 _mw_zero = server.poll_mara("10.9.9.10")
+_rj = [server.poll_mara("10.9.9.10")["rejected"]]
+_mara["summary"]["SUMMARY"][0]["Rejected"] = 5  # its chips' own errors
+for _p, _n in zip(_mara["pools"]["POOLS"], (0, 2)):
+    _p["Rejected"] = _n
+_rj.append(server.poll_mara("10.9.9.10")["rejected"])
+_rj.append(_mara["pools"]["POOLS"].pop()["Rejected"])
+_rj.append(server.poll_mara("10.9.9.10")["rejected"])
 server.http_json, server.cgminer = _real_http, _real_cgminer
 check("MARA firmware is read in TH/s with its name, pool and temperatures", _m["kind"] == "mara" and _m["name"] == "S19KPro"
       and abs(_m["ths"] - 100.0555) < 1e-6 and abs(_m["ths_long"] - 100.0775) < 1e-6 and _m["temp"] == 58 and _m["temp2"] == 53
       and _m["pool"] == "Solo45" and _m["on_fallback"] is False and _m["power"] is None and _not_mara,
       str({k: _m.get(k) for k in ("kind", "name", "ths", "temp", "temp2", "pool")}))
+check("MARA firmware: rejected shares are what the pools refused, not the chips' own errors", _rj == [0, 2, 2, 0], str(_rj))
 check("MARA firmware's web pages give the watts, the fans and each hashboard", _mw["power"] == 2490 and _mw["power_source"] == "psu"
       and _mw_est["power_source"] == "estimate" and _mw["fan"] == 31 and _mw["fan_rpms"] == [2760, 0] and _mw["ths"] == _m["ths"]
       and _mw["boards"][0] == {"n": "0", "ths": 42.7307, "mhz": 310.79, "power": 829.75, "errors": 0, "chips": 108, "chips_ideal": 108}
@@ -855,6 +888,43 @@ _ihtml = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.ht
 check("all-time best: kept above a restarted miner's own record, and shown on the card",
       _rose and not _rose2 and _ever == {"T21": 2e9, "Bx": 1.7e9, "Old": 3.0} and "miner_best_ever" in _ihtml,
       str((_rose, _rose2, _ever)))
+
+# v0.1.12: a Forge's best is the pool's all-time one: not a new share of today, also right after another kind of reading
+with server.lock:
+    _old = (server.S["daily"], server.S["round"], server.S["miners"])
+    server.S["daily"] = {"date": server.local_now().strftime("%Y-%m-%d"), "since": 1000.0, "miners": {"S19K": {"best": 5.5, "at": 1001, "hashes": 1.0}}}
+    server.S["round"], server.S["miners"] = {}, {}
+    server.last_polled["10.9.9.6"], server.session_best["10.9.9.6"] = 2000.0, 6.0
+    for _k, _b, _at in (("forge", 21097654138.5, 2005.0), ("braiins", 7.0, 2010.0), ("braiins", 8.0, 2015.0)):
+        server.track_daily_best("10.9.9.6", {"name": "S19K", "kind": _k, "ths": 1.0, "best": _b}, _at)
+        if _k == "forge":
+            _d1 = dict(server.S["daily"]["miners"]["S19K"])
+    _d2 = dict(server.S["daily"]["miners"]["S19K"])
+    server.S["daily"], server.S["round"], server.S["miners"] = _old
+    server.last_polled.pop("10.9.9.6"), server.session_best.pop("10.9.9.6")
+check("best of the day: the all-time best of a Forge isn't a new share, its work still counts",
+      (_d1["best"], _d1["at"]) == (5.5, 1001) and _d1["hashes"] == 5e12 + 1 and (_d2["best"], _d2["at"]) == (8.0, 2015.0), str((_d1, _d2)))
+with server.lock:
+    _old = (server.S["daily"], server.S["round"], server.S["best_history"])
+    _v = 21097654138.517735
+    server.S["best_history"] = [
+        {"date": "2026-12-22", "best": _v, "name": "S19Kpro", "at": 1.0, "typical": 5.4e9, "tag": "normal", "miners": {"S19Kpro": _v, "Bx": 100, "T21": 3.5}},
+        {"date": "2026-12-24", "best": 14e9 + 0.5, "name": "S19Kpro", "at": 2.0, "typical": 5e9, "tag": "normal", "miners": {"S19Kpro": 14e9 + 0.5, "Bx": 100}},
+        {"date": "2026-12-26", "best": _v, "name": "S19Kpro", "at": 3.0, "typical": 1e9, "tag": "very lucky", "miners": {"S19Kpro": _v, "T21": 4.6e9 + 0.25}}]
+    server.S["daily"] = {"date": "2026-12-27", "since": 4.0, "miners": {"S19Kpro": {"best": 14e9 + 0.5, "at": 5.0, "hashes": 9.0},
+                                                                        "T21": {"best": 7.5, "at": 6.0, "hashes": 1.0}}}
+    server.drop_repeated_bests()
+    _h1 = json.loads(json.dumps(server.S["best_history"]))
+    _d1 = json.loads(json.dumps(server.S["daily"]["miners"]))
+    server.drop_repeated_bests()
+    _same = _h1 == server.S["best_history"] and _d1 == server.S["daily"]["miners"]
+    server.S["best_history"], server.S["daily"] = [], {}
+    server.drop_repeated_bests()  # a first start has neither
+    server.S["daily"], server.S["round"], server.S["best_history"] = _old
+check("an old record counted again on a later day goes at the start, from the history too; rounded equal values stay",
+      _h1[0]["miners"] == {"S19Kpro": _v, "Bx": 100, "T21": 3.5} and _h1[1]["miners"]["Bx"] == 100 and _h1[1]["name"] == "S19Kpro"
+      and _h1[2]["miners"] == {"T21": 4.6e9 + 0.25} and (_h1[2]["name"], _h1[2]["best"], _h1[2]["at"], _h1[2]["tag"]) == ("T21", 4.6e9 + 0.25, None, "lucky")
+      and _d1 == {"S19Kpro": {"best": 0, "at": None, "hashes": 9.0}, "T21": {"best": 7.5, "at": 6.0, "hashes": 1.0}} and _same, str((_h1, _d1)))
 
 # best of the day: every miner on this pool counts, also one the dashboard can't read, and today's round shares count too
 with server.lock:

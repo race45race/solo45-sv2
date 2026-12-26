@@ -1002,6 +1002,7 @@ def poll_mara(ip):
         host, port = hp[0], (hp[1] if len(hp) > 1 else "")
         user = active.get("User", "")
     web = mara_web(ip)
+    rejected = [p["Rejected"] for p in pools if isinstance(p.get("Rejected"), int)]
     return {
         "kind": "mara",
         "name": user.split(".", 1)[1] if "." in user else ip,
@@ -1020,7 +1021,8 @@ def poll_mara(ip):
         "best": as_num(summ.get("Best Share")),
         "best_session": None,
         "accepted": summ.get("Accepted"),
-        "rejected": summ.get("Rejected"),
+        # the summary's "Rejected" also counts the chips' own errors; the pool list has what the pools really refused
+        "rejected": sum(rejected) if rejected else summ.get("Rejected"),
         "hw_errors": summ.get("Hardware Errors"),
         "height": None,
         "uptime": summ.get("Elapsed"),
@@ -1413,7 +1415,9 @@ def poll_forge(ip):
     def one(name, **labels):
         return next(iter(vals(name, **labels)), None)
 
-    if one("chips_expected") is None or not vals("miner_state"):
+    # Braiins OS has a page like this too, and it answers before the rest of a restarting miner does: only the Forge
+    # gives its miner_state as one row per state
+    if one("chips_expected") is None or not any(n == "miner_state" and "state" in l for n, l, v in rows):
         raise ValueError("not a Braiins Forge")
     t = time.time()
     c = forge_cache.setdefault(ip, {"samples": collections.deque(maxlen=200), "sent": {}, "active": None})
@@ -1556,6 +1560,9 @@ def track_daily_best(ip, result, t):
     d["hashes"] += (result.get("ths") or 0) * 1e12 * dt
     last_polled[ip] = t
     note_round_hashes(ip, result, t, dt)
+    if result.get("kind") == "forge":  # its best is this pool's all-time one, not a new share: the share feed has those
+        session_best.pop(ip, None)
+        return
     best = result.get("best_session") if result.get("kind") in ("bitaxe", "thor") else result.get("best")
     if best is None:
         return
@@ -2176,6 +2183,29 @@ def note_day_shares(shares):
         rec = d["miners"].setdefault(sh["worker"], {"best": 0, "at": None, "hashes": 0.0})
         if sh["share"] > rec["best"]:
             rec["best"], rec["at"] = sh["share"], sh["t"]
+
+
+def drop_repeated_bests():
+    """At the start: 0.1.6 to 0.1.11 could count a miner's all-time best again as a share of a later day. A pool's share
+    value has many decimals, so the very same one on two days is that repeat: it goes, and that day's best is the best
+    of the others."""
+    def repeat(name, v, day):
+        return isinstance(v, float) and v != int(v) and any(
+            str(h.get("date")) < day and (h.get("miners") or {}).get(name) == v for h in S["best_history"])
+
+    for h in S["best_history"]:
+        day, miners = str(h.get("date")), h.get("miners") or {}
+        gone = [n for n, v in miners.items() if repeat(n, v, day)]
+        for n in gone:
+            del miners[n]
+        if h.get("name") in gone:
+            h["name"] = max(miners, key=miners.get, default=None)
+            h["best"], h["at"] = miners.get(h["name"], 0), None
+            h["tag"] = luck(h["best"], h.get("typical"))[1]
+    day = str(S["daily"].get("date"))
+    for n, d in (S["daily"].get("miners") or {}).items():
+        if repeat(n, d.get("best"), day):
+            d["best"], d["at"] = 0, None
 
 
 def day_from_round():
@@ -3724,6 +3754,7 @@ def main():
             S["miners"].setdefault(ip, {"ip": ip, "fails": 0, "first_seen": time.time(), "last_ok": last_ok})
     if "since" not in S["daily"]:
         S["daily"] = {}  # an early version without a start time: start today's board fresh
+    drop_repeated_bests()
     day_from_round()
     saved = load_json(BLOCKS_PATH, [])
     have_log = os.path.exists(CFG["bitcoin_log"])  # only when the node's folder is mounted (not in the Umbrel app)
